@@ -7,6 +7,7 @@ import {
     logPoints,
 } from "@/lib/gamification";
 import { recomputeOrganizerTrustScore, recomputeVolunteerReliabilityScore } from "@/lib/reputation";
+import { revalidatePath } from "next/cache";
 
 const COMPLETION_POINTS = 50; // Points awarded per participant on event completion
 
@@ -116,6 +117,11 @@ export async function POST(
         );
 
         await Promise.allSettled([recomputeOrganizerTrustScore(event.organizerId)]);
+
+        revalidatePath("/dashboard/impact-stats");
+        revalidatePath("/dashboard/organizer/impact");
+        revalidatePath("/dashboard/organizer");
+        revalidatePath(`/events/${eventId}`);
 
         return NextResponse.json({
             success: true,

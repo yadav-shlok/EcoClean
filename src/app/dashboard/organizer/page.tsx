@@ -10,7 +10,6 @@ import {
     Users,
     Recycle,
     Plus,
-    ArrowRight,
     CheckCircle2,
     Clock,
     Loader2,
@@ -18,6 +17,8 @@ import {
 } from "lucide-react";
 import { Metadata } from "next";
 import CompleteEventButton from "@/components/organizer/CompleteEventButton";
+import AutoStartEvents from "./AutoStartEvents";
+import Button from "@/components/ui/Button";
 
 export const metadata: Metadata = {
     title: "Manage My Events | EcoClean",
@@ -42,9 +43,11 @@ export default async function ManageEventsPage({
 
     const statusFilter = searchParams.status || "all";
 
-    const whereClause: any = { organizerId: session.user.id };
+    const whereClause: { organizerId: string; status?: "UPCOMING" | "ONGOING" | "COMPLETED" } = {
+        organizerId: session.user.id,
+    };
     if (statusFilter !== "all") {
-        whereClause.status = statusFilter.toUpperCase();
+        whereClause.status = statusFilter.toUpperCase() as "UPCOMING" | "ONGOING" | "COMPLETED";
     }
 
     const events = await prisma.event.findMany({
@@ -98,6 +101,14 @@ export default async function ManageEventsPage({
 
     return (
         <div className="space-y-6">
+            <AutoStartEvents
+                events={events.map((event) => ({
+                    id: event.id,
+                    title: event.title,
+                    date: event.date.toISOString(),
+                    status: event.status,
+                }))}
+            />
             {/* Header */}
             <div className="flex items-center justify-between flex-wrap gap-4">
                 <div>
@@ -191,12 +202,21 @@ export default async function ManageEventsPage({
                                         </span>
                                     </div>
                                 </div>
-                                <Link
-                                    href={`/events/${event.id}`}
-                                    className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 transition-colors"
-                                >
-                                    Manage <ArrowRight size={14} />
-                                </Link>
+                                <div className="flex items-center gap-2">
+                                    <Link href={`/dashboard/organizer/events/${event.id}/edit`}>
+                                        <Button variant="outline" size="sm">Edit</Button>
+                                    </Link>
+                                    <Link
+                                        href={`/events/${event.id}`}
+                                        className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg hover:bg-gray-100 transition-colors"
+                                    >
+                                        <Eye size={14} /> View
+                                    </Link>
+                                    <CompleteEventButton
+                                        eventId={event.id}
+                                        eventTitle={event.title}
+                                    />
+                                </div>
                             </div>
                         ))}
                     </div>
@@ -283,18 +303,21 @@ export default async function ManageEventsPage({
                                 </div>
 
                                 <div className="flex items-center gap-2 shrink-0">
-                                    {event.status !== "COMPLETED" && (
-                                        <CompleteEventButton
-                                            eventId={event.id}
-                                            eventTitle={event.title}
-                                        />
-                                    )}
+                                    <Link href={`/dashboard/organizer/events/${event.id}/edit`}>
+                                        <Button variant="outline" size="sm">Edit</Button>
+                                    </Link>
                                     <Link
                                         href={`/events/${event.id}`}
                                         className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-gray-700 bg-gray-50 border border-gray-200 rounded-lg hover:bg-gray-100 transition-colors"
                                     >
                                         <Eye size={14} /> View
                                     </Link>
+                                    {event.status !== "COMPLETED" && (
+                                        <CompleteEventButton
+                                            eventId={event.id}
+                                            eventTitle={event.title}
+                                        />
+                                    )}
                                 </div>
                             </div>
                         </div>

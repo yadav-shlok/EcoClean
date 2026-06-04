@@ -3,6 +3,7 @@ import { auth } from "@/lib/auth";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { format } from "date-fns";
+import type { ReactNode } from "react";
 import {
     MapPin,
     CalendarDays,
@@ -14,8 +15,8 @@ import {
     MessageSquare,
     ImageIcon,
 } from "lucide-react";
-import EventMap from "@/components/maps/EventMap";
 import JoinButton from "./JoinButton";
+import EventLocationMap from "./EventLocationMap";
 import PosterGeneratorButton from "@/components/events/PosterGeneratorButton";
 
 function haversineDistance(
@@ -33,6 +34,79 @@ function haversineDistance(
         Math.cos((lat2 * Math.PI) / 180) *
         Math.sin(dLon / 2) ** 2;
     return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function EventDescription({
+    description,
+    eventDate,
+    location,
+}: {
+    description: string;
+    eventDate: Date;
+    location: string;
+}) {
+    const normalizedDescription = description
+        .replace(/\[insert date\]/gi, format(eventDate, "MMMM dd, yyyy"))
+        .replace(/\[insert time\]/gi, format(eventDate, "h:mm a"))
+        .replace(/\[insert location\]/gi, location)
+        .trim();
+
+    const blocks = normalizedDescription.split(/\n{2,}/).filter(Boolean);
+
+    return (
+        <div className="space-y-5 text-sm sm:text-base text-gray-600 leading-7">
+            {blocks.map((block, index) => {
+                const lines = block.split("\n").map((line) => line.trim()).filter(Boolean);
+                const isList = lines.length > 0 && lines.every((line) => /^[-*]\s+/.test(line));
+                const isDetailList =
+                    lines.length > 1 && lines.every((line) => /^\*\*[^*]+:\*\*/.test(line));
+                const text = lines.join(" ").replace(/^#{1,6}\s+/, "");
+
+                if (isList) {
+                    return (
+                        <ul key={index} className="list-disc pl-5 space-y-1">
+                            {lines.map((line, lineIndex) => (
+                                <li key={lineIndex}>{renderInlineMarkdown(line.replace(/^[-*]\s+/, ""))}</li>
+                            ))}
+                        </ul>
+                    );
+                }
+
+                if (isDetailList) {
+                    return (
+                        <div key={index} className="space-y-1">
+                            {lines.map((line, lineIndex) => (
+                                <p key={lineIndex}>{renderInlineMarkdown(line)}</p>
+                            ))}
+                        </div>
+                    );
+                }
+
+                return (
+                    <p
+                        key={index}
+                        className={index === 0 && /^\*\*[^*]+\*\*$/.test(text) ? "text-lg font-semibold text-gray-800" : ""}
+                    >
+                        {renderInlineMarkdown(text)}
+                    </p>
+                );
+            })}
+        </div>
+    );
+}
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+    return text.split(/(\*\*[^*]+\*\*|\*[^*]+\*)/g).filter(Boolean).map((part, index) => {
+        if (part.startsWith("**") && part.endsWith("**")) {
+            return <strong key={index} className="font-semibold text-gray-800">{part.slice(2, -2)}</strong>;
+        }
+
+        if (part.startsWith("*") && part.endsWith("*")) {
+            return <em key={index}>{part.slice(1, -1)}</em>;
+        }
+
+        return part;
+    });
 }
 
 export default async function EventDetailPage({
@@ -226,9 +300,11 @@ export default async function EventDetailPage({
                         {/* Description */}
                         <div className="bg-white rounded-xl border border-gray-100 p-6">
                             <h2 className="font-semibold text-gray-900 mb-3">About this Event</h2>
-                            <p className="text-gray-600 leading-relaxed whitespace-pre-wrap">
-                                {event.description}
-                            </p>
+                            <EventDescription
+                                description={event.description}
+                                eventDate={event.date}
+                                location={event.location}
+                            />
                         </div>
 
                         {/* Event Impact Report */}
@@ -282,21 +358,12 @@ export default async function EventDetailPage({
                         {/* Map */}
                         <div className="bg-white rounded-xl border border-gray-100 p-6">
                             <h2 className="font-semibold text-gray-900 mb-4">Event Location</h2>
-                            <EventMap
+                            <EventLocationMap
                                 latitude={event.latitude}
                                 longitude={event.longitude}
                                 title={event.title}
                                 location={event.location}
-                                className="w-full min-h-[350px] rounded-xl"
                             />
-                            <a
-                                href={`https://www.google.com/maps/dir/?api=1&destination=${event.latitude},${event.longitude}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="inline-flex items-center gap-2 mt-4 px-4 py-2 rounded-lg bg-green-600 text-white text-sm font-medium hover:bg-green-700"
-                            >
-                                📍 Get Directions
-                            </a>
                         </div>
 
                         {/* Photo Gallery */}

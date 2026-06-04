@@ -3,6 +3,109 @@
 ## Overview
 **EcoClean** is a production-ready Next.js 14.2+ application (App Router) built with TypeScript, Tailwind CSS, Prisma ORM, PostgreSQL, and NextAuth.js v5 (Auth.js beta). It is an environmental cleanup coordination platform.
 
+## Latest Updates (Apr 2026)
+
+### AI Poster Generator + Content Sharing
+- `POST /api/content/generate-poster` now proactively checks available Imagen models via `v1beta/models:list` and then attempts image generation with currently available Imagen models (prioritizing `imagen-3.0-generate-002`).
+- If AI image generation is unavailable/fails, server returns an HTML/CSS poster fallback payload; client renders and downloads it as PNG via `html2canvas`.
+- Poster errors are logged server-side and surfaced client-side using `react-hot-toast`.
+- Organizer content output actions now include:
+  - `Share on WhatsApp` (`https://wa.me/?text=...`)
+  - `Share via Email` (`mailto:?subject=...&body=...`)
+- Theme palettes remain explicit named swatches (Eco Green, Ocean Blue, Sunset Orange, Dark Earth, Blossom Pink, Clean Minimal) and palette hex values are passed to generation.
+
+### Event Auto-Start
+- Added `POST /api/events/[id]/start`:
+  - validates `auth()` session
+  - allows organizer owner or admin
+  - only transitions `UPCOMING -> ONGOING` when `event.date <= now`
+  - returns updated event object.
+- Organizer Manage Events page now mounts `AutoStartEvents` client logic:
+  - immediately starts overdue UPCOMING events
+  - schedules exact `setTimeout` auto-start for UPCOMING events within the next hour
+  - clears timers on unmount
+  - refreshes page data via `router.refresh()` and uses toast feedback.
+
+### Reports: Before/After Comparison + PDF Evidence
+- Organizer reports now resolve approved `EventGallery` images (`BEFORE`/`AFTER`) per event and pass them to report cards.
+- Reports UI displays a side-by-side visual panel:
+  - left `📷 Before`
+  - right `📸 After`
+  - placeholder state: `No image uploaded`.
+- Report PDF export now includes `Before / After Evidence`:
+  - converts image URLs to data URLs on the client
+  - embeds both images using `jsPDF.addImage()`
+  - adds labels `Before Cleanup` and `After Cleanup`
+  - keeps image sizing within page bounds.
+
+### Support Chat Accuracy + Interactivity
+- `/api/chat` system prompt was upgraded to a structured EcoClean Support prompt with explicit scope, tone, and anti-hallucination constraints.
+- Added a hard-coded FAQ context block covering:
+  - points, joining/creating events, waste reporting, certificates, reliability score, leaderboard, organizer verification, suspicious reports, certificate points.
+- `ChatBot` and `SupportChat` now include quick-reply chips for:
+  - `How do I earn points?`
+  - `Join an event`
+  - `Report waste`
+  - `Get a certificate`
+- Quick-reply chips disappear after the first user message.
+- Assistant responses now support basic markdown rendering (bold + bullet lists).
+- Typing indicator now shows animated ellipsis (`Typing...`).
+
+### Waste Report Flow (Volunteer) + Review Queue (Organizer)
+- Volunteer waste report UI (`/dashboard/waste-report`) now enforces a full before/after evidence flow:
+  - Required `📷 Before Image` upload
+  - Required `📸 After Image` upload
+  - Side-by-side previews
+  - Submit disabled until both images and required fields are present.
+- Before image upload now triggers `/api/waste/detect` and displays detection summary:
+  - detected waste types
+  - confidence per type
+  - estimated weight
+  - processing time / object count.
+- Added `POST /api/waste/compare-cleanup` to compare before/after images and return final cleaned-area percentage (`0-100`) with fallback logic when AI response is unavailable.
+- `submitWasteReport` (`src/app/actions/waste.ts`) now stores before/after gallery evidence and carries cleanup percentage into report impact score when available.
+- Organizer reports page is now a review/approval hub for real volunteer submissions (`WasteReport`), with filters and evidence visibility:
+  - search, event, waste-type, date-range, status filters
+  - before/after evidence per submission
+  - approve / reject actions.
+- `POST /api/reports/[id]/review` now:
+  - validates organizer/admin authorization
+  - approves linked before/after gallery entries on approve
+  - updates points, reliability score, trust score
+  - updates leaderboard + badges
+  - revalidates organizer and impact pages.
+
+### Impact Stats Upgrade (Volunteer + Organizer)
+- Impact dashboards now refresh consistently after event completion and review actions via route revalidation + dynamic rendering.
+- Added analytics-focused stats mode on existing stats API:
+  - `GET /api/stats?dashboard=1`
+  - role-scoped automatically by session:
+    - Volunteer: own contributions
+    - Organizer/Admin: events they organize (admin sees full scope).
+- New dashboard payload now includes:
+  - `totalWasteKg`, `totalImpactScore`, `totalEvents`
+  - `categoryBreakdown` (`name`, `count`, `percentage`)
+  - `wasteOverTime`
+  - `impactGrowth` (cumulative impact score)
+  - `eventBreakdown` (per-event totals + stacked category counts).
+- `/dashboard/impact-stats` was upgraded to a visual analytics layout:
+  - time filters (`This Week`, `This Month`, `This Year`, `All Time`)
+  - trend line chart (waste over time)
+  - donut chart + category table
+  - stacked bar chart (event/category view)
+  - area chart (impact growth)
+  - clickable event cards for chart focus
+  - skeleton loading + 20s polling for near-real-time updates.
+- Organizer impact hub now includes the same analytics dashboard component, plus organizer-specific rewards/badges sections.
+- Waste category color mapping is standardized:
+  - Plastic Bottles `#ef4444`
+  - Plastic Bags `#3b82f6`
+  - Food Wrappers `#eab308`
+  - Metal Cans `#8b5cf6`
+  - Glass Bottles `#22c55e`
+  - Foam `#f97316`
+  - Paper `#ec4899`.
+
 ## File Structure
 ```text
 final_year_project/
@@ -29,6 +132,7 @@ final_year_project/
 │   │   │   ├── events/[id]/complete/route.ts  # ORGANIZER: mark completed + auto-certs
 │   │   │   ├── events/[id]/certificate/route.ts # Save cert on download
 │   │   │   ├── content/generate/route.ts # AI content generation (GPT-4o-mini)
+│   │   │   ├── geocode/route.ts          # Google Maps Geocoding proxy
 │   │   │   ├── organizers/[id]/route.ts # GET organizer trust profile + stats
 │   │   │   ├── admin/organizers/route.ts # GET list organizers (ADMIN)
 │   │   │   ├── admin/verify-organizer/route.ts # POST toggle isVerified (ADMIN)
@@ -65,6 +169,8 @@ final_year_project/
 │   │   │   └── [id]/
 │   │   │       ├── page.tsx     # Detail (map, gallery, ratings)
 │   │   │       ├── JoinButton.tsx
+│   │   │       ├── EventLocationMap.tsx # Event + volunteer map markers and route line
+│   │   │       ├── DirectionsButton.tsx # GPS-based Google Maps directions CTA
 │   │   │       └── gallery/
 │   │   │           ├── page.tsx       # Event photo gallery (server)
 │   │   │           └── GalleryClient.tsx # Grid + filters + lightbox
@@ -213,6 +319,7 @@ Port: 5432:5432 | Volume: ecoclean_pgdata
 | `/api/leaderboard/update`     | Private | POST recalculate ranks & badges          |
 | `/api/chat`                   | Private | POST streaming LLM chatbot (context-aware) |
 | `/api/content/generate`       | Private | POST AI content generation (ORGANIZER)   |
+| `/api/geocode`                | Public  | GET Google Maps geocode for event creation |
 | `/api/organizers/[id]`        | Public  | GET organizer trust profile + stats      |
 | `/api/admin/organizers`       | Admin   | GET list all organizers                  |
 | `/api/admin/verify-organizer` | Admin   | POST toggle isVerified                   |
@@ -329,9 +436,10 @@ Unique constraint: [userId, eventId]
   - **Title suggestions** (multiple options)
   - **Description generation**
 - Uses existing AI pipeline: `POST /api/content/generate` (supports `contentType: "Event Title"` and `"Event Description"`).
-- Event creation location field uses **Leaflet + OSM** inline map with interactive pin selection:
-  - Users can type an address (Nominatim geocoding fallback) or click map to select location.
-  - Selected coordinates update `latitude`/`longitude` and location text.
+- Event creation location field uses **Leaflet + Google Maps Geocoding API** inline map behavior:
+  - Typing an address triggers debounced (`500ms`) `/api/geocode` lookups and updates the map pin immediately on each valid result.
+  - Clicking the map can still select coordinates and update the location text.
+  - Selected/geocoded coordinates update `latitude`/`longitude` hidden form fields in real time.
   - Lat/Lng are submitted via hidden form fields and persisted by `createEvent`.
 
 ### Feature: Advanced Fraud Detection
@@ -397,16 +505,25 @@ Unique constraint: [userId, eventId]
   - `src/app/dashboard/organizer/content/ContentClient.tsx`
 - New route:
   - `POST /api/content/generate-poster`
-- Uses **Google Gemini image generation** (`gemini-2.0-flash-preview-image-generation`) via `GOOGLE_GENERATIVE_AI_API_KEY`.
-- Returns generated poster as an image data URL (`imageUrl`) for preview/download.
-- Inputs: event title, date-time, location, short description (100 chars), theme mood.
+- Uses **Gemini API Imagen generation** via `GOOGLE_GENERATIVE_AI_API_KEY`:
+  - tries `imagen-4.0-generate-001`, then `imagen-3.0-generate-002`
+  - if AI image generation fails or the key/model is unavailable, returns a rich server-built HTML/CSS poster fallback
+- Returns generated poster as an image data URL (`imageUrl`) or fallback HTML (`fallbackHtml`) for client preview/download.
+- Inputs: event title, date-time, location, short description (100 chars), and named theme palette.
+- Poster themes are clickable swatch chips:
+  - Eco Green (`#2D6A4F`, `#74C69D`, `#F0FFF4`)
+  - Ocean Blue (`#1A6B8A`, `#56CFE1`, `#E0F7FA`)
+  - Sunset Orange (`#E85D04`, `#FFBA08`, `#FFF3E0`)
+  - Dark Earth (`#3D2B1F`, `#A0522D`, `#1C1C1C`)
+  - Blossom Pink (`#C9184A`, `#FF85A1`, `#FFF0F3`)
+  - Clean Minimal (`#111827`, `#6366F1`, `#FFFFFF`)
 - Output:
   - generated poster preview
   - regenerate option
-  - download as PNG
+  - download as PNG; fallback HTML posters are captured with `html2canvas`
 - Error and progress UX:
   - loading message: `"Generating your poster…"`
-  - toast-based error handling with `react-hot-toast`
+  - AI failure details are logged server-side and surfaced through `react-hot-toast`
 
 ### Ongoing Events Emphasis
 - Organizer manage page (`/dashboard/organizer`) now includes a top highlighted section:
@@ -423,7 +540,12 @@ Unique constraint: [userId, eventId]
 - Public event detail page now includes interactive location section (Leaflet/OSM) with:
   - marker-centered map (`zoom: 15`)
   - event title + location popup
-  - `📍 Get Directions` CTA opening Google Maps directions in new tab
+  - `Get Directions` CTA that requests fresh high-accuracy volunteer browser GPS and opens Google Maps driving directions with `origin={volunteer_lat},{volunteer_lng}` and `destination={event_lat},{event_lng}`
+  - after GPS resolves, the inline map shows a blue volunteer current-location marker, the green event marker, and a route line between them
+  - If geolocation is unavailable/denied, opens destination-only Google Maps and shows toast: `"Enable location access for turn-by-turn directions"`
+- About section renders generated event descriptions as safe React Markdown-like content:
+  - supports bold/italic text, paragraph spacing, simple bullet lists, and detail rows
+  - replaces `[Insert Date]`, `[Insert Time]`, and `[Insert Location]` placeholders with real event values
 
 ### Join Guard: Single Active Ongoing Participation
 - Join action now blocks joining a second ongoing event:

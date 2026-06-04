@@ -1,64 +1,70 @@
 "use client";
 
-import { useState, useRef, useCallback, useEffect, FormEvent } from "react";
-import { Upload, Camera, X, Loader2, CheckCircle2, AlertTriangle, Sparkles } from "lucide-react";
+import {
+    useEffect,
+    useRef,
+    useState,
+    type ChangeEvent,
+    type FormEvent,
+    type RefObject,
+} from "react";
+import { Camera, Loader2, Sparkles } from "lucide-react";
+import toast from "react-hot-toast";
 import Card from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
 import { submitWasteReport } from "@/app/actions/waste";
 
-interface DetectionResult {
+type DetectionResult = {
     types: string[];
     confidence: Record<string, number>;
+    estimatedWeightKg?: number | null;
     source: string;
-    estimatedWeightKg?: number;
-}
+    totalObjects?: number;
+    processingTimeMs?: number;
+};
 
-interface UserEvent {
+type CleanupComparison = {
+    cleanupPercentage: number;
+    reason: string;
+    source: string;
+};
+
+type UserEvent = {
     id: string;
     title: string;
     date: string;
-    status: string;
-}
-
-const WASTE_TYPE_COLORS: Record<string, string> = {
-    plastic: "bg-blue-100 text-blue-700 border-blue-200",
-    glass: "bg-cyan-100 text-cyan-700 border-cyan-200",
-    metal: "bg-slate-100 text-slate-700 border-slate-200",
-    paper: "bg-amber-100 text-amber-700 border-amber-200",
-    organic: "bg-green-100 text-green-700 border-green-200",
-    textile: "bg-purple-100 text-purple-700 border-purple-200",
-    electronic: "bg-red-100 text-red-700 border-red-200",
-    other: "bg-gray-100 text-gray-700 border-gray-200",
 };
 
 export default function WasteReportForm() {
-    // ── State ──
-    const [imageFile, setImageFile] = useState<File | null>(null);
-    const [imagePreview, setImagePreview] = useState<string | null>(null);
-    const [imageBase64, setImageBase64] = useState<string | null>(null);
-    const [detecting, setDetecting] = useState(false);
-    const [detection, setDetection] = useState<DetectionResult | null>(null);
+    const beforeRef = useRef<HTMLInputElement>(null);
+    const afterRef = useRef<HTMLInputElement>(null);
+
+    const [beforePreview, setBeforePreview] = useState<string | null>(null);
+    const [afterPreview, setAfterPreview] = useState<string | null>(null);
+    const [beforeBase64, setBeforeBase64] = useState<string | null>(null);
+    const [afterBase64, setAfterBase64] = useState<string | null>(null);
+
+    const [beforeDetection, setBeforeDetection] = useState<DetectionResult | null>(null);
+    const [afterDetection, setAfterDetection] = useState<DetectionResult | null>(null);
+    const [cleanupResult, setCleanupResult] = useState<CleanupComparison | null>(null);
+
+    const [isDetectingBefore, setIsDetectingBefore] = useState(false);
+    const [isComparing, setIsComparing] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
+
     const [events, setEvents] = useState<UserEvent[]>([]);
     const [loadingEvents, setLoadingEvents] = useState(true);
     const [selectedEventId, setSelectedEventId] = useState("");
     const [weightKg, setWeightKg] = useState("");
-    const [submitting, setSubmitting] = useState(false);
-    const [result, setResult] = useState<{ success?: string; error?: string } | null>(null);
-    const [dragActive, setDragActive] = useState(false);
+    const [formError, setFormError] = useState<string | null>(null);
 
-    const fileInputRef = useRef<HTMLInputElement>(null);
-
-    // ── Fetch user events on mount ──
     useEffect(() => {
         async function fetchEvents() {
             try {
                 const res = await fetch("/api/user/events");
-                if (res.ok) {
-                    const data = await res.json();
-                    setEvents(data.events || []);
-                }
-            } catch {
-                console.warn("Failed to fetch events");
+                if (!res.ok) return;
+                const data = (await res.json()) as { events?: UserEvent[] };
+                setEvents(data.events ?? []);
             } finally {
                 setLoadingEvents(false);
             }
@@ -66,343 +72,316 @@ export default function WasteReportForm() {
         fetchEvents();
     }, []);
 
-    // ── File → base64 conversion ──
-    const processFile = useCallback(async (file: File) => {
-        if (!file.type.startsWith("image/")) {
-            setResult({ error: "Please upload an image file (JPG, PNG)" });
-            return;
-        }
-        if (file.size > 10 * 1024 * 1024) {
-            setResult({ error: "File size must be under 10MB" });
-            return;
-        }
+    async function toBase64(file: File) {
+        return new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+        });
+    }
 
-        setImageFile(file);
-        setDetection(null);
-        setResult(null);
-
-        // Create preview URL
-        const previewUrl = URL.createObjectURL(file);
-        setImagePreview(previewUrl);
-
-        // Convert to base64
-        const reader = new FileReader();
-        reader.onload = () => {
-            const base64 = reader.result as string;
-            setImageBase64(base64);
-            // Auto-trigger detection
-            runDetection(base64);
-        };
-        reader.readAsDataURL(file);
-    }, []);
-
-    // ── Drag-and-drop handlers ──
-    const handleDrag = useCallback((e: React.DragEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.type === "dragenter" || e.type === "dragover") {
-            setDragActive(true);
-        } else if (e.type === "dragleave") {
-            setDragActive(false);
-        }
-    }, []);
-
-    const handleDrop = useCallback((e: React.DragEvent) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setDragActive(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) processFile(file);
-    }, [processFile]);
-
-    const handleFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        if (file) processFile(file);
-    }, [processFile]);
-
-    // ── AI detection ──
-    const runDetection = async (base64: string) => {
-        setDetecting(true);
+    async function runDetection(base64: string, setLoading: (v: boolean) => void) {
+        setLoading(true);
         try {
             const res = await fetch("/api/waste/detect", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ image: base64 }),
             });
-            if (res.ok) {
-                const data: DetectionResult = await res.json();
-                setDetection(data);
-                if (data.estimatedWeightKg) {
-                    setWeightKg(data.estimatedWeightKg.toString());
-                }
-            } else {
-                console.warn("Detection API returned error:", res.status);
-            }
-        } catch (err) {
-            console.warn("Detection request failed:", err);
+            if (!res.ok) throw new Error("Detection failed");
+            return (await res.json()) as DetectionResult;
+        } catch {
+            toast.error("Failed to run waste detection");
+            return null;
         } finally {
-            setDetecting(false);
+            setLoading(false);
         }
-    };
+    }
 
-    // ── Remove image ──
-    const clearImage = () => {
-        setImageFile(null);
-        setImagePreview(null);
-        setImageBase64(null);
-        setDetection(null);
-        setResult(null);
-        if (fileInputRef.current) fileInputRef.current.value = "";
-    };
+    async function handleBeforeUpload(e: ChangeEvent<HTMLInputElement>) {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!file.type.startsWith("image/")) {
+            toast.error("Please upload an image file");
+            return;
+        }
 
-    // ── Submit form ──
-    const handleSubmit = async (e: FormEvent) => {
+        setBeforePreview(URL.createObjectURL(file));
+        setCleanupResult(null);
+        const base64 = await toBase64(file);
+        setBeforeBase64(base64);
+        const detection = await runDetection(base64, setIsDetectingBefore);
+        if (!detection) return;
+        setBeforeDetection(detection);
+        if (detection.estimatedWeightKg && !weightKg) {
+            setWeightKg(String(detection.estimatedWeightKg));
+        }
+    }
+
+    async function handleAfterUpload(e: ChangeEvent<HTMLInputElement>) {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        if (!file.type.startsWith("image/")) {
+            toast.error("Please upload an image file");
+            return;
+        }
+
+        setAfterPreview(URL.createObjectURL(file));
+        const base64 = await toBase64(file);
+        setAfterBase64(base64);
+
+        const detection = await runDetection(base64, () => undefined);
+        if (detection) {
+            setAfterDetection(detection);
+        }
+
+        if (!beforeBase64) return;
+
+        setIsComparing(true);
+        try {
+            const res = await fetch("/api/waste/compare-cleanup", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    beforeImage: beforeBase64,
+                    afterImage: base64,
+                    beforeEstimatedWeightKg: beforeDetection?.estimatedWeightKg ?? 0,
+                    afterEstimatedWeightKg: detection?.estimatedWeightKg ?? 0,
+                }),
+            });
+            if (!res.ok) throw new Error("comparison failed");
+            const comparison = (await res.json()) as CleanupComparison;
+            setCleanupResult(comparison);
+        } catch {
+            toast.error("Could not compare before/after images");
+        } finally {
+            setIsComparing(false);
+        }
+    }
+
+    async function onSubmit(e: FormEvent) {
         e.preventDefault();
+        setFormError(null);
 
-        if (!imageBase64 || !selectedEventId || !weightKg) {
-            setResult({ error: "Please fill in all fields" });
+        if (!beforeBase64 || !afterBase64) {
+            setFormError("Please upload both before and after images");
+            return;
+        }
+        if (!selectedEventId || !weightKg || Number(weightKg) <= 0) {
+            setFormError("Please complete all required fields");
             return;
         }
 
         setSubmitting(true);
-        setResult(null);
-
         try {
-            const formData = new FormData();
-            formData.append("eventId", selectedEventId);
-            formData.append("imageUrl", imagePreview || "");
-            formData.append("imageBase64", imageBase64);
-            formData.append("weightKg", weightKg);
-            formData.append(
-                "detectedTypes",
-                JSON.stringify(detection?.types || [])
-            );
-
-            const res = await submitWasteReport(formData);
-            if (res.error) {
-                setResult({ error: res.error });
-            } else {
-                setResult({ success: res.success || "Report submitted!" });
-                // Reset form after success
-                setTimeout(() => {
-                    clearImage();
-                    setSelectedEventId("");
-                    setWeightKg("");
-                    setResult(null);
-                }, 3000);
+            const fd = new FormData();
+            fd.append("eventId", selectedEventId);
+            fd.append("beforeImage", beforePreview || "");
+            fd.append("afterImage", afterPreview || "");
+            fd.append("imageBase64", beforeBase64);
+            fd.append("weightKg", weightKg);
+            fd.append("detectedTypes", JSON.stringify(beforeDetection?.types ?? []));
+            if (cleanupResult) {
+                fd.append("cleanupPercentage", String(cleanupResult.cleanupPercentage));
             }
-        } catch {
-            setResult({ error: "Something went wrong" });
+
+            const res = await submitWasteReport(fd);
+            if (res.error) {
+                setFormError(res.error);
+                toast.error(res.error);
+                return;
+            }
+
+            toast.success("Waste report submitted with before & after evidence");
+            setBeforePreview(null);
+            setAfterPreview(null);
+            setBeforeBase64(null);
+            setAfterBase64(null);
+            setBeforeDetection(null);
+            setAfterDetection(null);
+            setCleanupResult(null);
+            setWeightKg("");
+            setSelectedEventId("");
+            if (beforeRef.current) beforeRef.current.value = "";
+            if (afterRef.current) afterRef.current.value = "";
         } finally {
             setSubmitting(false);
         }
-    };
+    }
 
-    const isFormValid = imageBase64 && selectedEventId && weightKg && parseFloat(weightKg) > 0;
+    const canSubmit =
+        Boolean(beforeBase64 && afterBase64 && selectedEventId && Number(weightKg) > 0) &&
+        !submitting;
 
     return (
-        <form onSubmit={handleSubmit} className="space-y-6 max-w-2xl mx-auto">
-            {/* ── Image Upload Zone ── */}
+        <form onSubmit={onSubmit} className="mx-auto max-w-4xl space-y-6">
             <Card>
-                <label className="block text-sm font-semibold text-gray-700 mb-3">
-                    Waste Photo
-                </label>
+                <h3 className="text-base font-semibold text-gray-900">Before & After Evidence</h3>
+                <p className="mt-1 text-sm text-gray-500">
+                    Upload both images to generate detection summary and cleaned area percentage.
+                </p>
+                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                    <UploadPanel
+                        title="📷 Before Image"
+                        preview={beforePreview}
+                        inputRef={beforeRef}
+                        onChange={handleBeforeUpload}
+                    />
+                    <UploadPanel
+                        title="📸 After Image"
+                        preview={afterPreview}
+                        inputRef={afterRef}
+                        onChange={handleAfterUpload}
+                    />
+                </div>
+                {(!beforeBase64 || !afterBase64) && (
+                    <p className="mt-3 text-sm font-medium text-amber-700">
+                        Please upload both before and after images
+                    </p>
+                )}
+            </Card>
 
-                {!imagePreview ? (
-                    <div
-                        onDragEnter={handleDrag}
-                        onDragLeave={handleDrag}
-                        onDragOver={handleDrag}
-                        onDrop={handleDrop}
-                        onClick={() => fileInputRef.current?.click()}
-                        className={`relative p-10 border-2 border-dashed rounded-xl transition-all cursor-pointer
-                            ${dragActive
-                                ? "border-green-500 bg-green-50"
-                                : "border-gray-300 bg-gray-50 hover:bg-gray-100 hover:border-green-400"
-                            }`}
-                    >
-                        <div className="flex flex-col items-center gap-3 text-center">
-                            <div className={`h-14 w-14 rounded-full flex items-center justify-center transition-colors ${dragActive ? "bg-green-200 text-green-700" : "bg-green-100 text-green-600"
-                                }`}>
-                                <Upload size={28} />
-                            </div>
-                            <div>
-                                <p className="text-sm font-medium text-gray-700">
-                                    Drop your waste photo here, or{" "}
-                                    <span className="text-green-600 underline">browse</span>
-                                </p>
-                                <p className="text-xs text-gray-400 mt-1">
-                                    JPG, PNG up to 10MB
-                                </p>
-                            </div>
+            <Card>
+                <div className="flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-emerald-600" />
+                    <h3 className="text-base font-semibold text-gray-900">Detection Summary</h3>
+                </div>
+                {isDetectingBefore ? (
+                    <div className="mt-4 flex items-center gap-2 text-sm text-gray-500">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Analyzing before image...
+                    </div>
+                ) : beforeDetection ? (
+                    <div className="mt-4 space-y-3">
+                        <div className="flex flex-wrap gap-2">
+                            {beforeDetection.types.map((type) => (
+                                <span
+                                    key={type}
+                                    className="rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700"
+                                >
+                                    {type} {Math.round((beforeDetection.confidence[type] ?? 0) * 100)}%
+                                </span>
+                            ))}
+                        </div>
+                        <div className="grid gap-2 text-sm text-gray-600 md:grid-cols-3">
+                            <p>Total detected: {beforeDetection.totalObjects ?? beforeDetection.types.length}</p>
+                            <p>Estimated weight: {beforeDetection.estimatedWeightKg ?? 0} kg</p>
+                            <p>Processing: {beforeDetection.processingTimeMs ?? 0} ms</p>
                         </div>
                     </div>
                 ) : (
-                    <div className="relative">
-                        <img
-                            src={imagePreview}
-                            alt="Uploaded waste"
-                            className="w-full h-64 object-cover rounded-xl"
-                        />
-                        <button
-                            type="button"
-                            onClick={clearImage}
-                            className="absolute top-3 right-3 h-8 w-8 bg-black/60 hover:bg-black/80 text-white rounded-full flex items-center justify-center transition-colors"
-                        >
-                            <X size={16} />
-                        </button>
-                        {imageFile && (
-                            <div className="absolute bottom-3 left-3 bg-black/60 text-white text-xs px-3 py-1.5 rounded-full flex items-center gap-1.5">
-                                <Camera size={12} />
-                                {imageFile.name}
-                            </div>
-                        )}
-                    </div>
+                    <p className="mt-3 text-sm text-gray-500">
+                        Detection summary appears after uploading the before image.
+                    </p>
                 )}
-
-                <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={handleFileChange}
-                    className="hidden"
-                />
             </Card>
 
-            {/* ── AI Detection Results ── */}
-            {(detecting || detection) && (
-                <Card>
-                    <div className="flex items-center gap-2 mb-3">
-                        <Sparkles size={18} className="text-green-600" />
-                        <span className="text-sm font-semibold text-gray-700">
-                            AI Waste Detection
-                        </span>
-                        {detection && (
-                            <span className="ml-auto text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full">
-                                via {detection.source}
-                            </span>
-                        )}
-                    </div>
-
-                    {detecting ? (
-                        <div className="flex items-center gap-3 py-4 text-gray-500">
-                            <Loader2 size={20} className="animate-spin text-green-600" />
-                            <span className="text-sm">Analyzing your image…</span>
-                        </div>
-                    ) : detection ? (
-                        <div className="space-y-3">
-                            <p className="text-xs text-gray-500">Detected waste types:</p>
-                            <div className="flex flex-wrap gap-2">
-                                {detection.types.map((type) => (
-                                    <span
-                                        key={type}
-                                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border ${WASTE_TYPE_COLORS[type] || WASTE_TYPE_COLORS.other
-                                            }`}
-                                    >
-                                        {type}
-                                        <span className="opacity-60">
-                                            {Math.round((detection.confidence[type] || 0) * 100)}%
-                                        </span>
-                                    </span>
-                                ))}
-                            </div>
-                            {detection.estimatedWeightKg && (
-                                <div className="flex items-center gap-2 mt-2 pt-2 border-t border-gray-100">
-                                    <span className="text-sm font-medium text-gray-700">Estimated Weight:</span>
-                                    <span className="text-sm font-bold text-green-600">{detection.estimatedWeightKg} kg</span>
-                                </div>
-                            )}
-                        </div>
-                    ) : null}
-                </Card>
-            )}
-
-            {/* ── Event Selection & Weight ── */}
             <Card>
-                <div className="space-y-5">
-                    {/* Event dropdown */}
+                <h3 className="text-base font-semibold text-gray-900">Area Cleaned Comparison</h3>
+                {isComparing ? (
+                    <div className="mt-3 flex items-center gap-2 text-sm text-gray-500">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Comparing before and after images...
+                    </div>
+                ) : cleanupResult ? (
+                    <div className="mt-3 rounded-xl border border-green-200 bg-green-50 p-4">
+                        <p className="text-2xl font-bold text-green-700">
+                            {cleanupResult.cleanupPercentage}% cleaned
+                        </p>
+                        <p className="mt-1 text-sm text-green-700">{cleanupResult.reason}</p>
+                    </div>
+                ) : (
+                    <p className="mt-3 text-sm text-gray-500">
+                        Upload the after image to calculate cleaned area percentage.
+                    </p>
+                )}
+            </Card>
+
+            <Card>
+                <div className="grid gap-4 md:grid-cols-2">
                     <div>
-                        <label
-                            htmlFor="event-select"
-                            className="block text-sm font-semibold text-gray-700 mb-1.5"
-                        >
+                        <label className="mb-1.5 block text-sm font-medium text-gray-700">
                             Cleanup Event
                         </label>
                         {loadingEvents ? (
-                            <div className="flex items-center gap-2 text-sm text-gray-400 py-2">
-                                <Loader2 size={14} className="animate-spin" />
-                                Loading events…
-                            </div>
-                        ) : events.length === 0 ? (
-                            <p className="text-sm text-gray-400 py-2">
-                                No events found. Join an event first to submit a waste report.
-                            </p>
+                            <p className="text-sm text-gray-400">Loading events...</p>
                         ) : (
                             <select
-                                id="event-select"
                                 value={selectedEventId}
                                 onChange={(e) => setSelectedEventId(e.target.value)}
-                                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors"
+                                className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
                             >
-                                <option value="">Select an event…</option>
+                                <option value="">Select event...</option>
                                 {events.map((event) => (
                                     <option key={event.id} value={event.id}>
-                                        {event.title} — {new Date(event.date).toLocaleDateString()}
+                                        {event.title}
                                     </option>
                                 ))}
                             </select>
                         )}
                     </div>
-
-                    {/* Weight input */}
                     <div>
-                        <label
-                            htmlFor="weight-input"
-                            className="block text-sm font-semibold text-gray-700 mb-1.5"
-                        >
+                        <label className="mb-1.5 block text-sm font-medium text-gray-700">
                             Weight Collected (kg)
                         </label>
                         <input
-                            id="weight-input"
                             type="number"
                             step="0.1"
                             min="0.1"
-                            placeholder="e.g. 5.2"
                             value={weightKg}
                             onChange={(e) => setWeightKg(e.target.value)}
-                            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-700 focus:outline-none focus:ring-2 focus:ring-green-500 focus:border-green-500 transition-colors"
+                            className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm"
+                            placeholder="e.g. 4.5"
                         />
                     </div>
                 </div>
             </Card>
 
-            {/* ── Feedback Messages ── */}
-            {result && (
-                <div
-                    className={`flex items-start gap-3 p-4 rounded-xl text-sm ${result.success
-                        ? "bg-green-50 text-green-700 border border-green-200"
-                        : "bg-red-50 text-red-700 border border-red-200"
-                        }`}
-                >
-                    {result.success ? (
-                        <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
-                    ) : (
-                        <AlertTriangle size={18} className="mt-0.5 shrink-0" />
-                    )}
-                    <span>{result.success || result.error}</span>
+            {formError && (
+                <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                    {formError}
                 </div>
             )}
 
-            {/* ── Submit Button ── */}
-            <Button
-                type="submit"
-                size="lg"
-                className="w-full"
-                disabled={!isFormValid || submitting}
-                loading={submitting}
-            >
-                {submitting ? "Submitting Report…" : "Submit Waste Report"}
+            <Button type="submit" size="lg" className="w-full" disabled={!canSubmit} loading={submitting}>
+                Submit Waste Report for Review
             </Button>
         </form>
+    );
+}
+
+function UploadPanel({
+    title,
+    preview,
+    inputRef,
+    onChange,
+}: {
+    title: string;
+    preview: string | null;
+    inputRef: RefObject<HTMLInputElement>;
+    onChange: (e: ChangeEvent<HTMLInputElement>) => void;
+}) {
+    return (
+        <div className="rounded-xl border border-dashed border-gray-300 p-4">
+            <p className="mb-2 text-sm font-semibold text-gray-700">{title}</p>
+            {preview ? (
+                <img src={preview} alt={title} className="h-48 w-full rounded-lg object-cover" />
+            ) : (
+                <div className="flex h-48 items-center justify-center rounded-lg bg-gray-50 text-sm text-gray-400">
+                    <div className="flex items-center gap-2">
+                        <Camera className="h-4 w-4" />
+                        No image selected
+                    </div>
+                </div>
+            )}
+            <input
+                ref={inputRef}
+                type="file"
+                accept="image/*"
+                onChange={onChange}
+                className="mt-3 block w-full text-sm text-gray-600 file:mr-3 file:rounded-md file:border-0 file:bg-emerald-600 file:px-3 file:py-2 file:text-white"
+            />
+        </div>
     );
 }

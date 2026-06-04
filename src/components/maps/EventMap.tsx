@@ -9,6 +9,9 @@ interface EventMapProps {
     location?: string;
     className?: string;
     interactive?: boolean;
+    userLatitude?: number;
+    userLongitude?: number;
+    routeToUser?: boolean;
     onLocationSelect?: (lat: number, lng: number, address: string) => void;
 }
 

@@ -1,17 +1,63 @@
 "use client";
 
 import { useChat } from "ai/react";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, type ReactNode } from "react";
 import { MessageCircle, X, Send, Bot, User, Sparkles } from "lucide-react";
 
 const QUICK_REPLIES = [
-    "How to segregate waste?",
-    "Safety tips",
-    "How do points work?",
-    "How to join an event?",
-    "What events are near me?",
-    "Report an issue",
+    "How do I earn points?",
+    "Join an event",
+    "Report waste",
+    "Get a certificate",
 ];
+
+function renderMarkdown(content: string) {
+    const lines = content.split("\n");
+    let key = 0;
+    const nodes: ReactNode[] = [];
+    let bulletBuffer: string[] = [];
+
+    const pushBullets = () => {
+        if (!bulletBuffer.length) return;
+        nodes.push(
+            <ul key={`ul-${key++}`} className="list-disc pl-5 space-y-1">
+                {bulletBuffer.map((line, index) => (
+                    <li key={`li-${index}`}>{line}</li>
+                ))}
+            </ul>
+        );
+        bulletBuffer = [];
+    };
+
+    const parseInlineBold = (text: string) => {
+        return text.split(/(\*\*[^*]+\*\*)/g).map((part, index) => {
+            if (part.startsWith("**") && part.endsWith("**")) {
+                return <strong key={`b-${index}`}>{part.slice(2, -2)}</strong>;
+            }
+            return <span key={`s-${index}`}>{part}</span>;
+        });
+    };
+
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("- ")) {
+            bulletBuffer.push(trimmed.slice(2));
+            continue;
+        }
+        pushBullets();
+        if (trimmed.length === 0) {
+            nodes.push(<div key={`sp-${key++}`} className="h-2" />);
+            continue;
+        }
+        nodes.push(
+            <p key={`p-${key++}`} className="leading-relaxed">
+                {parseInlineBold(trimmed)}
+            </p>
+        );
+    }
+    pushBullets();
+    return nodes;
+}
 
 export default function ChatBot() {
     const [open, setOpen] = useState(false);
@@ -35,6 +81,7 @@ export default function ChatBot() {
     const handleQuickReply = (text: string) => {
         append({ role: "user", content: text });
     };
+    const hasUserMessage = messages.some((message) => message.role === "user");
 
     const shareLocation = () => {
         if (!navigator.geolocation) {
@@ -115,26 +162,17 @@ export default function ChatBot() {
                                     </div>
                                 </div>
 
-                                {/* Quick Reply Chips */}
-                                <div className="flex flex-wrap gap-2 pl-10">
-                                    {QUICK_REPLIES.map((text) => (
+                                {!hasUserMessage && (
+                                    <div className="pl-10">
                                         <button
-                                            key={text}
-                                            onClick={() => handleQuickReply(text)}
-                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-green-200 rounded-full text-xs font-medium text-green-700 hover:bg-green-50 hover:border-green-300 transition-colors shadow-sm"
+                                            onClick={shareLocation}
+                                            className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-indigo-200 rounded-full text-xs font-medium text-indigo-700 hover:bg-indigo-50 hover:border-indigo-300 transition-colors shadow-sm"
                                         >
                                             <Sparkles size={10} />
-                                            {text}
+                                            Share location
                                         </button>
-                                    ))}
-                                    <button
-                                        onClick={shareLocation}
-                                        className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-indigo-200 rounded-full text-xs font-medium text-indigo-700 hover:bg-indigo-50 hover:border-indigo-300 transition-colors shadow-sm"
-                                    >
-                                        <Sparkles size={10} />
-                                        Share location
-                                    </button>
-                                </div>
+                                    </div>
+                                )}
                             </div>
                         )}
 
@@ -155,9 +193,9 @@ export default function ChatBot() {
                                             : "bg-white text-gray-700 rounded-tl-sm shadow-sm border border-gray-100"
                                         }`}
                                 >
-                                    <p className="whitespace-pre-wrap leading-relaxed">
-                                        {msg.content}
-                                    </p>
+                                    <div className="space-y-1 whitespace-pre-wrap">
+                                        {msg.role === "assistant" ? renderMarkdown(msg.content) : msg.content}
+                                    </div>
                                 </div>
                                 {msg.role === "user" && (
                                     <div className="shrink-0 w-8 h-8 rounded-full bg-gray-200 flex items-center justify-center">
@@ -174,10 +212,8 @@ export default function ChatBot() {
                                     <Bot size={16} className="text-white" />
                                 </div>
                                 <div className="bg-white px-4 py-3 rounded-2xl rounded-tl-sm shadow-sm border border-gray-100">
-                                    <div className="flex gap-1.5">
-                                        <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "0ms" }} />
-                                        <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "150ms" }} />
-                                        <span className="w-2 h-2 bg-gray-300 rounded-full animate-bounce" style={{ animationDelay: "300ms" }} />
+                                    <div className="text-sm text-gray-500">
+                                        Typing<span className="inline-block animate-pulse">...</span>
                                     </div>
                                 </div>
                             </div>
@@ -204,6 +240,21 @@ export default function ChatBot() {
                             <Send size={16} />
                         </button>
                     </form>
+                    {!hasUserMessage && (
+                        <div className="px-3 pb-3 bg-white flex flex-wrap gap-2">
+                            {QUICK_REPLIES.map((text) => (
+                                <button
+                                    key={`input-${text}`}
+                                    type="button"
+                                    onClick={() => handleQuickReply(text)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 bg-white border border-green-200 rounded-full text-xs font-medium text-green-700 hover:bg-green-50 hover:border-green-300 transition-colors shadow-sm"
+                                >
+                                    <Sparkles size={10} />
+                                    {text}
+                                </button>
+                            ))}
+                        </div>
+                    )}
                 </div>
             )}
 

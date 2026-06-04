@@ -1,25 +1,33 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { addDays, addMonths, addYears, isAfter } from "date-fns";
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { CalendarDays, Leaf, MapPin, Recycle, Star, TrendingUp, Users } from "lucide-react";
-import Link from "next/link";
+import {
+    Area,
+    AreaChart,
+    Bar,
+    BarChart,
+    CartesianGrid,
+    Legend,
+    Line,
+    LineChart,
+    ResponsiveContainer,
+    Tooltip,
+    XAxis,
+    YAxis,
+} from "recharts";
+import { CalendarDays, Leaf, Recycle, Star, TrendingUp, Users } from "lucide-react";
+import WasteBreakdownChart from "@/components/stats/WasteBreakdownChart";
 
-type ImpactItem = {
-    participationId: string;
+type EventItem = {
     eventId: string;
-    title: string;
+    eventName: string;
     date: string;
-    location: string;
-    joinedAt: string;
-    wasteKg: number;
-    impactScore: number;
-    reliabilityScore: number;
-    reliabilityContribution: number;
-    wasteTypeBreakdown: { name: string; kg: number }[];
-    beforeImages: { id: string; imageUrl: string; caption: string | null }[];
-    afterImages: { id: string; imageUrl: string; caption: string | null }[];
+    status: string;
+    reportCount: number;
+    totalImpactScore: number;
+    totalWasteKg: number;
+    categories: Record<string, number>;
 };
 
 const PERIODS = [
@@ -29,12 +37,55 @@ const PERIODS = [
     { key: "all", label: "All Time" },
 ] as const;
 
-export default function ImpactStatsClient({ data }: { data: ImpactItem[] }) {
-    const [period, setPeriod] = useState<(typeof PERIODS)[number]["key"]>("month");
-    const [expandedEventId, setExpandedEventId] = useState<string | null>(null);
+const CATEGORY_COLORS: Record<string, string> = {
+    plastic: "#ef4444",
+    bags: "#3b82f6",
+    food: "#eab308",
+    metal: "#8b5cf6",
+    glass: "#22c55e",
+    foam: "#f97316",
+    paper: "#ec4899",
+};
+
+type DashboardData = {
+    totalWasteKg: number;
+    totalImpactScore: number;
+    totalEvents: number;
+    categoryBreakdown: { name: string; count: number; percentage: number }[];
+    wasteOverTime: { date: string; wasteKg: number }[];
+    impactGrowth: { date: string; cumulativeImpactScore: number; dailyImpactScore: number }[];
+    eventBreakdown: EventItem[];
+};
+
+export default function ImpactStatsClient() {
+    const [period, setPeriod] = useState<(typeof PERIODS)[number]["key"]>("all");
+    const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
+
+    useEffect(() => {
+        let active = true;
+        async function fetchStats() {
+            try {
+                const res = await fetch("/api/stats?dashboard=1", { cache: "no-store" });
+                if (!res.ok) return;
+                const data = (await res.json()) as DashboardData;
+                if (active) setDashboardData(data);
+            } finally {
+                if (active) setLoading(false);
+            }
+        }
+        fetchStats();
+        const interval = setInterval(fetchStats, 20000);
+        return () => {
+            active = false;
+            clearInterval(interval);
+        };
+    }, []);
 
     const filtered = useMemo(() => {
-        if (period === "all") return data;
+        if (!dashboardData) return null;
+        if (period === "all") return dashboardData;
         const now = new Date();
         const cutoff =
             period === "week"
@@ -42,24 +93,87 @@ export default function ImpactStatsClient({ data }: { data: ImpactItem[] }) {
                 : period === "month"
                     ? addMonths(now, -1)
                     : addYears(now, -1);
-        return data.filter((item) => isAfter(new Date(item.date), cutoff));
-    }, [data, period]);
+        return {
+            ...dashboardData,
+            wasteOverTime: dashboardData.wasteOverTime.filter((item) =>
+                isAfter(new Date(item.date), cutoff)
+            ),
+            impactGrowth: dashboardData.impactGrowth.filter((item) =>
+                isAfter(new Date(item.date), cutoff)
+            ),
+            eventBreakdown: dashboardData.eventBreakdown.filter((item) =>
+                isAfter(new Date(item.date), cutoff)
+            ),
+        };
+    }, [dashboardData, period]);
+
+    const displayData = useMemo(() => {
+        if (!filtered) return null;
+        if (!selectedEventId) return filtered;
+
+        const selected = filtered.eventBreakdown.find((event) => event.eventId === selectedEventId);
+        if (!selected) return filtered;
+
+        const eventDate = selected.date.slice(0, 10);
+        const selectedCounts: Record<string, number> = {
+            "Plastic Bottles": selected.categories.plastic ?? 0,
+            "Plastic Bags": selected.categories.bags ?? 0,
+            "Food Wrappers": selected.categories.food ?? 0,
+            "Metal Cans": selected.categories.metal ?? 0,
+            "Glass Bottles": selected.categories.glass ?? 0,
+            Foam: selected.categories.foam ?? 0,
+            Paper: selected.categories.paper ?? 0,
+        };
+        const selectedTotal = Object.values(selectedCounts).reduce((sum, value) => sum + value, 0);
+        return {
+            ...filtered,
+            categoryBreakdown: filtered.categoryBreakdown.map((category) => ({
+                ...category,
+                count: selectedCounts[category.name] ?? 0,
+                percentage:
+                    selectedTotal > 0
+                        ? Number((((selectedCounts[category.name] ?? 0) / selectedTotal) * 100).toFixed(1))
+                        : 0,
+            })),
+            wasteOverTime: filtered.wasteOverTime.filter((item) => item.date === eventDate),
+            impactGrowth: filtered.impactGrowth.filter((item) => item.date === eventDate),
+            eventBreakdown: [selected],
+        };
+    }, [filtered, selectedEventId]);
 
     const summary = useMemo(() => {
-        const totalEvents = filtered.length;
-        const totalWaste = filtered.reduce((sum, item) => sum + item.wasteKg, 0);
-        const totalImpactScore = Math.round(totalWaste * 10 + totalEvents * 50);
+        const totalEvents = filtered?.eventBreakdown.length ?? 0;
+        const totalWaste = filtered?.eventBreakdown.reduce((sum, item) => sum + item.totalWasteKg, 0) ?? 0;
+        const totalImpactScore =
+            filtered?.eventBreakdown.reduce((sum, item) => sum + item.totalImpactScore, 0) ?? 0;
+        const reports = filtered?.eventBreakdown.reduce((sum, item) => sum + item.reportCount, 0) ?? 0;
         return {
             totalEvents,
             totalWaste: Math.round(totalWaste * 100) / 100,
-            totalImpactScore,
+            totalImpactScore: Math.round(totalImpactScore),
+            reports,
         };
     }, [filtered]);
 
-    const chartData = filtered.map((item) => ({
-        event: item.title.length > 18 ? `${item.title.slice(0, 18)}...` : item.title,
-        wasteKg: item.wasteKg,
-    }));
+    const selectedEvent = useMemo(() => {
+        if (!filtered || !selectedEventId) return null;
+        return filtered.eventBreakdown.find((event) => event.eventId === selectedEventId) ?? null;
+    }, [filtered, selectedEventId]);
+
+    if (loading || !filtered || !displayData) {
+        return (
+            <div className="space-y-4 animate-pulse">
+                <div className="h-10 w-64 rounded bg-gray-200" />
+                <div className="grid sm:grid-cols-4 gap-4">
+                    {Array.from({ length: 4 }).map((_, i) => (
+                        <div key={i} className="h-24 rounded-xl bg-gray-200" />
+                    ))}
+                </div>
+                <div className="h-72 rounded-xl bg-gray-200" />
+                <div className="h-72 rounded-xl bg-gray-200" />
+            </div>
+        );
+    }
 
     return (
         <div className="space-y-6">
@@ -83,16 +197,21 @@ export default function ImpactStatsClient({ data }: { data: ImpactItem[] }) {
                 ))}
             </div>
 
-            <div className="grid sm:grid-cols-3 gap-4">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <SummaryCard
                     icon={<Users size={18} className="text-indigo-600" />}
-                    label="Total Events Participated"
+                    label="Total Events"
                     value={summary.totalEvents.toString()}
                 />
                 <SummaryCard
                     icon={<Recycle size={18} className="text-green-600" />}
                     label="Total Waste Collected"
                     value={`${summary.totalWaste.toFixed(1)} kg`}
+                />
+                <SummaryCard
+                    icon={<TrendingUp size={18} className="text-amber-600" />}
+                    label="Total Reports"
+                    value={summary.reports.toString()}
                 />
                 <SummaryCard
                     icon={<Leaf size={18} className="text-emerald-600" />}
@@ -104,115 +223,141 @@ export default function ImpactStatsClient({ data }: { data: ImpactItem[] }) {
             <div className="bg-white rounded-xl border border-gray-100 p-4">
                 <h2 className="font-semibold text-gray-900 mb-3 flex items-center gap-2">
                     <TrendingUp size={16} className="text-green-600" />
-                    Waste Collected per Event
+                    Waste Trend Over Time
                 </h2>
                 <div className="h-72">
                     <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={chartData}>
+                        <LineChart data={displayData.wasteOverTime}>
+                            <CartesianGrid strokeDasharray="3 3" />
+                            <XAxis dataKey="date" fontSize={11} />
+                            <YAxis fontSize={11} />
+                            <Tooltip />
+                            <Line type="monotone" dataKey="wasteKg" stroke="#22c55e" strokeWidth={2} />
+                        </LineChart>
+                    </ResponsiveContainer>
+                </div>
+            </div>
+
+            <div className="grid lg:grid-cols-2 gap-4">
+                <div className="bg-white rounded-xl border border-gray-100 p-4">
+                    <h2 className="font-semibold text-gray-900 mb-3">Waste Category Breakdown</h2>
+                    <WasteBreakdownChart
+                        data={displayData.categoryBreakdown.map((item) => ({
+                            name: item.name,
+                            value: item.count,
+                        }))}
+                    />
+                </div>
+                <div className="bg-white rounded-xl border border-gray-100 p-4">
+                    <h2 className="font-semibold text-gray-900 mb-3">Category Table</h2>
+                    <div className="overflow-auto">
+                        <table className="w-full text-sm">
+                            <thead>
+                                <tr className="text-left text-gray-500 border-b border-gray-100">
+                                    <th className="py-2">Category</th>
+                                    <th className="py-2">Count</th>
+                                    <th className="py-2">Percentage</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {displayData.categoryBreakdown.map((item) => (
+                                    <tr key={item.name} className="border-b border-gray-50">
+                                        <td className="py-2 font-medium text-gray-800">{item.name}</td>
+                                        <td className="py-2">{item.count}</td>
+                                        <td className="py-2">{item.percentage}%</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <div className="bg-white rounded-xl border border-gray-100 p-4">
+                <h2 className="font-semibold text-gray-900 mb-3">Waste per Event (Stacked)</h2>
+                <div className="h-80">
+                    <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={displayData.eventBreakdown.map((event) => ({
+                            eventId: event.eventId,
+                            event: event.eventName.length > 18 ? `${event.eventName.slice(0, 18)}...` : event.eventName,
+                            ...event.categories,
+                        }))}>
                             <CartesianGrid strokeDasharray="3 3" />
                             <XAxis dataKey="event" fontSize={11} />
                             <YAxis fontSize={11} />
                             <Tooltip />
-                            <Bar dataKey="wasteKg" fill="#16a34a" radius={[6, 6, 0, 0]} />
+                            <Legend />
+                            <Bar dataKey="plastic" stackId="waste" fill={CATEGORY_COLORS.plastic} />
+                            <Bar dataKey="bags" stackId="waste" fill={CATEGORY_COLORS.bags} />
+                            <Bar dataKey="food" stackId="waste" fill={CATEGORY_COLORS.food} />
+                            <Bar dataKey="metal" stackId="waste" fill={CATEGORY_COLORS.metal} />
+                            <Bar dataKey="glass" stackId="waste" fill={CATEGORY_COLORS.glass} />
+                            <Bar dataKey="foam" stackId="waste" fill={CATEGORY_COLORS.foam} />
+                            <Bar dataKey="paper" stackId="waste" fill={CATEGORY_COLORS.paper} />
                         </BarChart>
                     </ResponsiveContainer>
                 </div>
             </div>
 
+            <div className="bg-white rounded-xl border border-gray-100 p-4">
+                <h2 className="font-semibold text-gray-900 mb-3">Impact Score Growth</h2>
+                <div className="h-72">
+                    <ResponsiveContainer width="100%" height="100%">
+                        <AreaChart data={displayData.impactGrowth}>
+                            <CartesianGrid strokeDasharray="3 3" />
+                            <XAxis dataKey="date" fontSize={11} />
+                            <YAxis fontSize={11} />
+                            <Tooltip />
+                            <Area
+                                type="monotone"
+                                dataKey="cumulativeImpactScore"
+                                stroke="#3b82f6"
+                                fill="#bfdbfe"
+                            />
+                        </AreaChart>
+                    </ResponsiveContainer>
+                </div>
+            </div>
+
             <div className="space-y-4">
-                {filtered.map((item) => (
-                    <div key={item.participationId} className="bg-white rounded-xl border border-gray-100 p-5">
+                {filtered.eventBreakdown.map((item) => (
+                    <button
+                        key={item.eventId}
+                        onClick={() => setSelectedEventId(item.eventId)}
+                        className={`w-full text-left bg-white rounded-xl border p-5 transition ${
+                            selectedEventId === item.eventId
+                                ? "border-green-300 shadow-sm"
+                                : "border-gray-100 hover:border-gray-200"
+                        }`}
+                    >
                         <div className="flex items-start justify-between gap-3 flex-wrap">
                             <div>
-                                <h3 className="font-semibold text-gray-900">{item.title}</h3>
+                                <h3 className="font-semibold text-gray-900">{item.eventName}</h3>
                                 <div className="text-sm text-gray-500 mt-1 flex flex-wrap gap-3">
                                     <span className="inline-flex items-center gap-1">
                                         <CalendarDays size={13} /> {new Date(item.date).toLocaleDateString()}
                                     </span>
-                                    <span className="inline-flex items-center gap-1">
-                                        <MapPin size={13} /> {item.location}
-                                    </span>
                                 </div>
                                 <div className="mt-2 text-sm text-gray-700">
-                                    Waste collected: <span className="font-semibold">{item.wasteKg.toFixed(1)} kg</span>
+                                    Waste collected: <span className="font-semibold">{item.totalWasteKg.toFixed(1)} kg</span>
                                 </div>
                             </div>
                             <div className="text-right">
                                 <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-green-100 text-green-700 text-xs font-semibold">
                                     <Star size={12} />
-                                    Impact Score: {item.impactScore}
+                                    Impact Score: {item.totalImpactScore}
                                 </span>
-                                <div className="mt-2">
-                                    <button
-                                        onClick={() =>
-                                            setExpandedEventId((prev) =>
-                                                prev === item.eventId ? null : item.eventId
-                                            )
-                                        }
-                                        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200"
-                                    >
-                                        View Details
-                                    </button>
-                                </div>
                             </div>
                         </div>
-
-                        {expandedEventId === item.eventId && (
-                            <div className="mt-4 pt-4 border-t border-gray-100 space-y-4">
-                                <div className="grid md:grid-cols-2 gap-4">
-                                    <ImageColumn title="Before" images={item.beforeImages} />
-                                    <ImageColumn title="After" images={item.afterImages} />
-                                </div>
-
-                                <div className="grid md:grid-cols-3 gap-3">
-                                    <DetailPill label="Kg Collected" value={`${item.wasteKg.toFixed(1)} kg`} />
-                                    <DetailPill label="Impact Score" value={item.impactScore.toString()} />
-                                    <DetailPill
-                                        label="Reliability Contribution"
-                                        value={`${item.reliabilityContribution.toFixed(1)} (${item.reliabilityScore.toFixed(0)}%)`}
-                                    />
-                                </div>
-
-                                <div>
-                                    <h4 className="text-sm font-semibold text-gray-800 mb-2">
-                                        Waste Type Breakdown
-                                    </h4>
-                                    {item.wasteTypeBreakdown.length === 0 ? (
-                                        <p className="text-sm text-gray-500">No validated waste report data.</p>
-                                    ) : (
-                                        <div className="space-y-2">
-                                            {item.wasteTypeBreakdown.map((w) => (
-                                                <div key={w.name}>
-                                                    <div className="flex justify-between text-xs text-gray-600 mb-1">
-                                                        <span>{w.name}</span>
-                                                        <span>{w.kg.toFixed(1)} kg</span>
-                                                    </div>
-                                                    <div className="h-2 rounded-full bg-gray-100">
-                                                        <div
-                                                            className="h-2 rounded-full bg-emerald-500"
-                                                            style={{
-                                                                width: `${Math.min(100, (w.kg / Math.max(item.wasteKg, 1)) * 100)}%`,
-                                                            }}
-                                                        />
-                                                    </div>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    )}
-                                </div>
-
-                                <Link
-                                    href={`/events/${item.eventId}`}
-                                    className="inline-flex items-center gap-1 text-sm text-green-700 hover:text-green-800"
-                                >
-                                    Open Event Page
-                                </Link>
-                            </div>
-                        )}
-                    </div>
+                    </button>
                 ))}
 
-                {filtered.length === 0 && (
+                {selectedEvent && (
+                    <div className="rounded-xl border border-indigo-100 bg-indigo-50/40 p-4 text-sm text-indigo-800">
+                        Showing focused analytics for <span className="font-semibold">{selectedEvent.eventName}</span>.
+                    </div>
+                )}
+                {filtered.eventBreakdown.length === 0 && (
                     <div className="bg-white rounded-xl border border-gray-100 p-10 text-center text-gray-500 text-sm">
                         No participation data found for this period.
                     </div>
@@ -227,7 +372,7 @@ function SummaryCard({
     label,
     value,
 }: {
-    icon: React.ReactNode;
+    icon: ReactNode;
     label: string;
     value: string;
 }) {
@@ -236,40 +381,6 @@ function SummaryCard({
             <div className="inline-flex p-2 rounded-lg bg-gray-50 mb-2">{icon}</div>
             <p className="text-2xl font-bold text-gray-900">{value}</p>
             <p className="text-xs text-gray-500 mt-1">{label}</p>
-        </div>
-    );
-}
-
-function ImageColumn({
-    title,
-    images,
-}: {
-    title: string;
-    images: { id: string; imageUrl: string; caption: string | null }[];
-}) {
-    return (
-        <div className="rounded-xl border border-gray-200 p-3">
-            <h4 className="text-sm font-semibold text-gray-800 mb-2">{title} Images</h4>
-            {images.length === 0 ? (
-                <p className="text-xs text-gray-500">No approved {title.toLowerCase()} images.</p>
-            ) : (
-                <div className="grid grid-cols-2 gap-2">
-                    {images.map((img) => (
-                        <div key={img.id} className="rounded-lg overflow-hidden border border-gray-100">
-                            <img src={img.imageUrl} alt={img.caption || title} className="h-28 w-full object-cover" />
-                        </div>
-                    ))}
-                </div>
-            )}
-        </div>
-    );
-}
-
-function DetailPill({ label, value }: { label: string; value: string }) {
-    return (
-        <div className="rounded-lg border border-gray-200 p-3 bg-gray-50">
-            <p className="text-xs text-gray-500">{label}</p>
-            <p className="text-sm font-semibold text-gray-900 mt-0.5">{value}</p>
         </div>
     );
 }

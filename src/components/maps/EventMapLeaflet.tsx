@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { MapContainer, Marker, Popup, TileLayer, useMapEvents } from "react-leaflet";
+import { useEffect, useMemo, useState } from "react";
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 
 interface EventMapProps {
@@ -11,6 +11,9 @@ interface EventMapProps {
     location?: string;
     className?: string;
     interactive?: boolean;
+    userLatitude?: number;
+    userLongitude?: number;
+    routeToUser?: boolean;
     onLocationSelect?: (lat: number, lng: number, address: string) => void;
 }
 
@@ -21,8 +24,22 @@ export default function EventMapLeaflet({
     location,
     className = "w-full h-64 rounded-xl",
     interactive = false,
+    userLatitude,
+    userLongitude,
+    routeToUser = false,
     onLocationSelect,
 }: EventMapProps) {
+    const eventPosition = useMemo<[number, number]>(
+        () => [latitude, longitude],
+        [latitude, longitude]
+    );
+    const userPosition = useMemo<[number, number] | null>(
+        () =>
+            typeof userLatitude === "number" && typeof userLongitude === "number"
+                ? [userLatitude, userLongitude]
+                : null,
+        [userLatitude, userLongitude]
+    );
     const markerIcon = useMemo(
         () =>
             L.divIcon({
@@ -33,10 +50,20 @@ export default function EventMapLeaflet({
             }),
         []
     );
+    const userIcon = useMemo(
+        () =>
+            L.divIcon({
+                className: "event-map-user-marker",
+                html: '<div style="width:18px;height:18px;background:#2563eb;border:3px solid #fff;border-radius:9999px;box-shadow:0 1px 6px rgba(37,99,235,.55)"></div>',
+                iconSize: [18, 18],
+                iconAnchor: [9, 9],
+            }),
+        []
+    );
 
     return (
         <MapContainer
-            center={[latitude, longitude]}
+            center={eventPosition}
             zoom={14}
             scrollWheelZoom={interactive}
             className={className}
@@ -45,7 +72,14 @@ export default function EventMapLeaflet({
                 attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
-            <Marker position={[latitude, longitude]} icon={markerIcon}>
+            <MapPositionSync eventPosition={eventPosition} userPosition={userPosition} />
+            {routeToUser && userPosition ? (
+                <Polyline
+                    positions={[userPosition, eventPosition]}
+                    pathOptions={{ color: "#2563eb", weight: 4, opacity: 0.75 }}
+                />
+            ) : null}
+            <Marker position={eventPosition} icon={markerIcon}>
                 <Popup>
                     <div className="text-sm">
                         <p className="font-semibold">{title || "Event"}</p>
@@ -53,11 +87,45 @@ export default function EventMapLeaflet({
                     </div>
                 </Popup>
             </Marker>
+            {userPosition ? (
+                <Marker position={userPosition} icon={userIcon}>
+                    <Popup>
+                        <div className="text-sm">
+                            <p className="font-semibold">Your current location</p>
+                        </div>
+                    </Popup>
+                </Marker>
+            ) : null}
             {interactive && onLocationSelect ? (
                 <MapClickHandler onLocationSelect={onLocationSelect} markerIcon={markerIcon} />
             ) : null}
         </MapContainer>
     );
+}
+
+function MapPositionSync({
+    eventPosition,
+    userPosition,
+}: {
+    eventPosition: [number, number];
+    userPosition: [number, number] | null;
+}) {
+    const map = useMap();
+
+    useEffect(() => {
+        if (userPosition) {
+            map.fitBounds([userPosition, eventPosition], {
+                animate: true,
+                padding: [40, 40],
+                maxZoom: 15,
+            });
+            return;
+        }
+
+        map.setView(eventPosition, map.getZoom(), { animate: true });
+    }, [eventPosition, map, userPosition]);
+
+    return null;
 }
 
 function MapClickHandler({
@@ -91,4 +159,3 @@ function MapClickHandler({
     if (!selected) return null;
     return <Marker position={selected} icon={markerIcon} />;
 }
-

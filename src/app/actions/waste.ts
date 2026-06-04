@@ -14,14 +14,18 @@ export async function submitWasteReport(formData: FormData) {
     if (!session?.user) return { error: "Not authenticated" };
 
     const eventId = formData.get("eventId") as string;
-    const imageUrl = formData.get("imageUrl") as string;
+    const beforeImage = formData.get("beforeImage") as string;
+    const afterImage = formData.get("afterImage") as string;
     const imageBase64 = formData.get("imageBase64") as string;
     const weightKg = parseFloat(formData.get("weightKg") as string);
+    const cleanupPercentageRaw = formData.get("cleanupPercentage");
+    const cleanupPercentage =
+        cleanupPercentageRaw != null ? Number(cleanupPercentageRaw) : null;
     const detectedTypes = JSON.parse(
         (formData.get("detectedTypes") as string) || "[]"
     );
 
-    if (!eventId || !imageUrl || isNaN(weightKg) || weightKg <= 0) {
+    if (!eventId || !beforeImage || !afterImage || isNaN(weightKg) || weightKg <= 0) {
         return { error: "Please fill in all required fields" };
     }
 
@@ -91,11 +95,35 @@ export async function submitWasteReport(formData: FormData) {
             data: {
                 eventId,
                 userId: session.user.id,
-                imageUrl,
+                imageUrl: afterImage,
                 weightKg,
                 detectedWasteTypes: detectedTypes,
+                ...(cleanupPercentage != null && !Number.isNaN(cleanupPercentage)
+                    ? { impactScore: cleanupPercentage }
+                    : {}),
                 ...(imageHashValue ? { imageHash: imageHashValue } : {}),
             },
+        });
+
+        await prisma.eventGallery.createMany({
+            data: [
+                {
+                    eventId,
+                    uploadedById: session.user.id,
+                    imageUrl: beforeImage,
+                    caption: "Before image",
+                    type: "BEFORE",
+                    isApproved: false,
+                },
+                {
+                    eventId,
+                    uploadedById: session.user.id,
+                    imageUrl: afterImage,
+                    caption: "After image",
+                    type: "AFTER",
+                    isApproved: false,
+                },
+            ],
         });
 
         // Trigger fraud validation
@@ -139,7 +167,7 @@ export async function submitWasteReport(formData: FormData) {
         revalidatePath("/dashboard/upload");
 
         return {
-            success: "Waste report submitted successfully!",
+            success: "Waste report submitted with before & after evidence",
             reportId: report.id,
             validation: validationResult,
         };

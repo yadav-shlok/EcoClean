@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import html2canvas from "html2canvas";
 import toast from "react-hot-toast";
 import {
     Sparkles,
@@ -16,6 +17,8 @@ import {
     ChevronDown,
     ImageIcon,
     Download,
+    MessageCircle,
+    Mail,
 } from "lucide-react";
 
 /* ─── Constants ─── */
@@ -42,6 +45,51 @@ const CONTENT_TYPES = [
     { value: "Social Media Post", label: "Social Media Post", emoji: "📱" },
     { value: "Event Description", label: "Event Description", emoji: "📝" },
     { value: "Awareness Poster Text", label: "Awareness Poster Text", emoji: "📢" },
+];
+
+const POSTER_THEMES = [
+    {
+        name: "Eco Green",
+        icon: "🌿",
+        primary: "#2D6A4F",
+        accent: "#74C69D",
+        background: "#F0FFF4",
+    },
+    {
+        name: "Ocean Blue",
+        icon: "🌊",
+        primary: "#1A6B8A",
+        accent: "#56CFE1",
+        background: "#E0F7FA",
+    },
+    {
+        name: "Sunset Orange",
+        icon: "🌅",
+        primary: "#E85D04",
+        accent: "#FFBA08",
+        background: "#FFF3E0",
+    },
+    {
+        name: "Dark Earth",
+        icon: "🌑",
+        primary: "#3D2B1F",
+        accent: "#A0522D",
+        background: "#1C1C1C",
+    },
+    {
+        name: "Blossom Pink",
+        icon: "🌸",
+        primary: "#C9184A",
+        accent: "#FF85A1",
+        background: "#FFF0F3",
+    },
+    {
+        name: "Clean Minimal",
+        icon: "⬜",
+        primary: "#111827",
+        accent: "#6366F1",
+        background: "#FFFFFF",
+    },
 ];
 
 const HISTORY_KEY = "ecoclean_content_history";
@@ -92,16 +140,11 @@ export default function ContentClient({
     const [posterDescription, setPosterDescription] = useState(
         (initialEvent?.description || "").slice(0, 100)
     );
-    const [posterTheme, setPosterTheme] = useState("Green Nature");
+    const [posterTheme, setPosterTheme] = useState("Eco Green");
     const [posterImageUrl, setPosterImageUrl] = useState("");
+    const [posterFallbackHtml, setPosterFallbackHtml] = useState("");
     const [posterLoading, setPosterLoading] = useState(false);
-
-    const POSTER_THEMES = [
-        "Green Nature",
-        "Ocean Blue",
-        "Earthy Brown",
-        "Vibrant Orange",
-    ];
+    const selectedPosterTheme = POSTER_THEMES.find((theme) => theme.name === posterTheme) || POSTER_THEMES[0];
 
     // Load history from localStorage
     useEffect(() => {
@@ -172,8 +215,8 @@ export default function ContentClient({
 
             setOutput(data.text);
             saveToHistory(data.text);
-        } catch (err: any) {
-            setError(err.message || "Something went wrong");
+        } catch (err: unknown) {
+            setError(err instanceof Error ? err.message : "Something went wrong");
         } finally {
             setLoading(false);
         }
@@ -200,6 +243,7 @@ export default function ContentClient({
         }
         setPosterLoading(true);
         setPosterImageUrl("");
+        setPosterFallbackHtml("");
         try {
             const res = await fetch("/api/content/generate-poster", {
                 method: "POST",
@@ -210,24 +254,73 @@ export default function ContentClient({
                     location: posterLocation,
                     shortDescription: posterDescription.slice(0, 100),
                     theme: posterTheme,
+                    themePalette: {
+                        primary: selectedPosterTheme.primary,
+                        accent: selectedPosterTheme.accent,
+                        background: selectedPosterTheme.background,
+                    },
                 }),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "Poster generation failed");
-            setPosterImageUrl(data.imageUrl);
-            toast.success("Poster generated");
-        } catch (err: any) {
-            toast.error(err?.message || "Failed to generate poster");
+
+            if (data.imageUrl) {
+                setPosterImageUrl(data.imageUrl);
+                toast.success(`Poster generated${data.model ? ` with ${data.model}` : ""}`);
+                return;
+            }
+
+            if (data.fallbackHtml) {
+                setPosterFallbackHtml(data.fallbackHtml);
+                toast.error(data.fallbackReason || "AI image generation failed. HTML poster fallback created.");
+                return;
+            }
+
+            throw new Error("Poster generation failed. No image or fallback returned.");
+        } catch (err: unknown) {
+            toast.error(err instanceof Error ? err.message : "Failed to generate poster");
         } finally {
             setPosterLoading(false);
         }
     }
 
     async function handleDownloadPoster() {
-        if (!posterImageUrl) return;
+        if (!posterImageUrl && !posterFallbackHtml) return;
         try {
-            const res = await fetch(posterImageUrl);
-            const blob = await res.blob();
+            let blob: Blob;
+
+            if (posterFallbackHtml) {
+                const root = document.createElement("div");
+                root.style.position = "fixed";
+                root.style.left = "-9999px";
+                root.style.top = "0";
+                root.style.width = "1080px";
+                root.style.height = "1080px";
+                root.innerHTML = posterFallbackHtml;
+                document.body.appendChild(root);
+
+                let canvas: HTMLCanvasElement;
+                try {
+                    canvas = await html2canvas(root.firstElementChild as HTMLElement, {
+                        backgroundColor: null,
+                        scale: 1,
+                        useCORS: true,
+                    });
+                } finally {
+                    root.remove();
+                }
+
+                blob = await new Promise<Blob>((resolve, reject) => {
+                    canvas.toBlob((nextBlob) => {
+                        if (nextBlob) resolve(nextBlob);
+                        else reject(new Error("Failed to render poster image"));
+                    }, "image/png");
+                });
+            } else {
+                const res = await fetch(posterImageUrl);
+                blob = await res.blob();
+            }
+
             const objectUrl = URL.createObjectURL(blob);
             const a = document.createElement("a");
             a.href = objectUrl;
@@ -320,17 +413,34 @@ export default function ContentClient({
                             <label className="block text-xs font-medium text-gray-500 uppercase tracking-wider mb-1.5">
                                 Theme / Color Mood
                             </label>
-                            <select
-                                value={posterTheme}
-                                onChange={(e) => setPosterTheme(e.target.value)}
-                                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-purple-500 focus:border-purple-500"
-                            >
+                            <div className="grid sm:grid-cols-2 gap-2">
                                 {POSTER_THEMES.map((theme) => (
-                                    <option key={theme} value={theme}>
-                                        {theme}
-                                    </option>
+                                    <button
+                                        key={theme.name}
+                                        type="button"
+                                        onClick={() => setPosterTheme(theme.name)}
+                                        className={`flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${posterTheme === theme.name
+                                            ? "border-purple-400 bg-purple-50 shadow-sm"
+                                            : "border-gray-200 bg-white hover:border-gray-300 hover:bg-gray-50"
+                                            }`}
+                                    >
+                                        <span className="text-lg" aria-hidden="true">{theme.icon}</span>
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block text-sm font-semibold text-gray-800">{theme.name}</span>
+                                            <span className="mt-1 flex gap-1.5">
+                                                {[theme.primary, theme.accent, theme.background].map((color) => (
+                                                    <span
+                                                        key={color}
+                                                        className="h-4 w-4 rounded-full border border-gray-200"
+                                                        style={{ backgroundColor: color }}
+                                                        title={color}
+                                                    />
+                                                ))}
+                                            </span>
+                                        </span>
+                                    </button>
                                 ))}
-                            </select>
+                            </div>
                         </div>
                         <div className="flex gap-2">
                             <button
@@ -368,13 +478,23 @@ export default function ContentClient({
                                 <Loader2 size={28} className="animate-spin mb-2" />
                                 <p className="text-sm">Generating your poster…</p>
                             </div>
-                        ) : posterImageUrl ? (
+                        ) : posterImageUrl || posterFallbackHtml ? (
                             <div className="space-y-4">
-                                <img
-                                    src={posterImageUrl}
-                                    alt="Generated event poster"
-                                    className="w-full rounded-xl border border-gray-200 object-cover"
-                                />
+                                {posterImageUrl ? (
+                                    <img
+                                        src={posterImageUrl}
+                                        alt="Generated event poster"
+                                        className="w-full rounded-xl border border-gray-200 object-cover"
+                                    />
+                                ) : (
+                                    <div className="overflow-hidden rounded-xl border border-gray-200 bg-gray-100">
+                                        <div
+                                            className="origin-top-left scale-[0.33]"
+                                            style={{ width: 1080, height: 1080, marginBottom: -724 }}
+                                            dangerouslySetInnerHTML={{ __html: posterFallbackHtml }}
+                                        />
+                                    </div>
+                                )}
                                 <button
                                     type="button"
                                     onClick={handleDownloadPoster}
@@ -546,7 +666,7 @@ export default function ContentClient({
                     <div className="flex items-center justify-between mb-4">
                         <h2 className="font-bold text-gray-900">Generated Content</h2>
                         {output && (
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap justify-end">
                                 <button
                                     onClick={handleCopy}
                                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-gray-100 text-gray-700 hover:bg-gray-200 transition-colors"
@@ -562,6 +682,22 @@ export default function ContentClient({
                                     <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
                                     Regenerate
                                 </button>
+                                <a
+                                    href={`https://wa.me/?text=${encodeURIComponent(output)}`}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-green-100 text-green-700 hover:bg-green-200 transition-colors"
+                                >
+                                    <MessageCircle size={14} />
+                                    Share on WhatsApp
+                                </a>
+                                <a
+                                    href={`mailto:?subject=EcoClean%20Event%20Announcement&body=${encodeURIComponent(output)}`}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-indigo-100 text-indigo-700 hover:bg-indigo-200 transition-colors"
+                                >
+                                    <Mail size={14} />
+                                    Share via Email
+                                </a>
                             </div>
                         )}
                     </div>

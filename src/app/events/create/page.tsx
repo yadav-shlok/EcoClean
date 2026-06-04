@@ -1,6 +1,6 @@
 "use client";
 
-import { useTransition, useState, useRef } from "react";
+import { useEffect, useTransition, useState, useRef } from "react";
 import { createEvent } from "@/app/actions/events";
 import { useRouter } from "next/navigation";
 import ImageUpload from "@/components/ui/ImageUpload";
@@ -26,27 +26,55 @@ export default function CreateEventPage() {
     const [coverImageUrl, setCoverImageUrl] = useState("");
     const [aiLoading, setAiLoading] = useState(false);
     const [aiTitleLoading, setAiTitleLoading] = useState(false);
+    const [isGeocoding, setIsGeocoding] = useState(false);
     const [titleSuggestions, setTitleSuggestions] = useState<string[]>([]);
+    const geocodeRequestRef = useRef(0);
     const titleRef = useRef<HTMLInputElement>(null);
     const router = useRouter();
 
-    async function geocodeAddress(address: string) {
-        if (!address?.trim()) return;
-        try {
-            const res = await fetch(
-                `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(address)}`
-            );
-            if (!res.ok) return;
-            const data = await res.json();
-            if (Array.isArray(data) && data[0]) {
-                setLat(Number(data[0].lat));
-                setLng(Number(data[0].lon));
-                setLocation(data[0].display_name || address);
-            }
-        } catch {
-            // keep typed address if geocoding fails
+    useEffect(() => {
+        const address = location.trim();
+        if (address.length < 3) {
+            setIsGeocoding(false);
+            return;
         }
-    }
+
+        const requestId = ++geocodeRequestRef.current;
+        const controller = new AbortController();
+        const timer = window.setTimeout(async () => {
+            setIsGeocoding(true);
+            try {
+                const res = await fetch(
+                    `/api/geocode?address=${encodeURIComponent(address)}`,
+                    { signal: controller.signal }
+                );
+                if (!res.ok) return;
+
+                const data = await res.json();
+                if (
+                    requestId === geocodeRequestRef.current &&
+                    typeof data.latitude === "number" &&
+                    typeof data.longitude === "number"
+                ) {
+                    setLat(data.latitude);
+                    setLng(data.longitude);
+                }
+            } catch (error) {
+                if (!(error instanceof DOMException && error.name === "AbortError")) {
+                    // Keep the typed address and the previous valid pin if geocoding fails.
+                }
+            } finally {
+                if (requestId === geocodeRequestRef.current) {
+                    setIsGeocoding(false);
+                }
+            }
+        }, 500);
+
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+        };
+    }, [location]);
 
     function handleLocationSelect(newLat: number, newLng: number, address: string) {
         setLat(newLat);
@@ -288,10 +316,15 @@ export default function CreateEventPage() {
                                     required
                                     value={location}
                                     onChange={(e) => setLocation(e.target.value)}
-                                    onBlur={(e) => geocodeAddress(e.target.value)}
                                     placeholder="Type a location or click on the map"
                                     className="w-full pl-10 pr-4 py-2.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-green-500 focus:border-green-500"
                                 />
+                                {isGeocoding ? (
+                                    <Loader2
+                                        size={16}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 animate-spin"
+                                    />
+                                ) : null}
                             </div>
                             <input type="hidden" name="latitude" value={lat} />
                             <input type="hidden" name="longitude" value={lng} />

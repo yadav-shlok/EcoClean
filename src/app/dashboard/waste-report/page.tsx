@@ -12,7 +12,7 @@ export default function WasteReportPage() {
             <div>
                 <h1 className="text-2xl font-bold text-gray-900">Upload Waste Report</h1>
                 <p className="text-gray-500">
-                    Submit your collection details for AI-powered verification and points.
+                    Submit before/after evidence for AI-powered verification and points.
                 </p>
             </div>
 

@@ -1,10 +1,29 @@
 import { NextResponse } from "next/server";
+import { auth } from "@/lib/auth";
 import prisma from "@/lib/prisma";
 
-export const revalidate = 60; // Cache for 60 seconds
+export const dynamic = "force-dynamic";
 
-export async function GET() {
+const CATEGORY_ORDER = [
+    "Plastic Bottles",
+    "Plastic Bags",
+    "Food Wrappers",
+    "Metal Cans",
+    "Glass Bottles",
+    "Foam",
+    "Paper",
+] as const;
+
+type CategoryName = (typeof CATEGORY_ORDER)[number];
+
+export async function GET(request: Request) {
     try {
+        const url = new URL(request.url);
+        const dashboard = url.searchParams.get("dashboard") === "1";
+        if (dashboard) {
+            return getDashboardStats();
+        }
+
         // ─── Overall aggregates ───
         const [wasteAgg, eventCount, volunteerCount, co2Factor] = await Promise.all([
             prisma.wasteReport.aggregate({
@@ -154,6 +173,176 @@ export async function GET() {
     }
 }
 
+async function getDashboardStats() {
+    const session = await auth();
+    if (!session?.user?.id) {
+        return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const scope =
+        session.user.role === "ORGANIZER" || session.user.role === "ADMIN"
+            ? "organizer"
+            : "volunteer";
+
+    const eventWhere =
+        scope === "organizer"
+            ? session.user.role === "ADMIN"
+                ? {}
+                : { organizerId: session.user.id }
+            : { participants: { some: { userId: session.user.id } } };
+
+    const reportWhere =
+        scope === "organizer"
+            ? session.user.role === "ADMIN"
+                ? { isValid: true }
+                : { isValid: true, event: { organizerId: session.user.id } }
+            : { isValid: true, userId: session.user.id };
+
+    const [events, reports] = await Promise.all([
+        prisma.event.findMany({
+            where: eventWhere,
+            select: { id: true, title: true, date: true, status: true },
+            orderBy: { date: "asc" },
+        }),
+        prisma.wasteReport.findMany({
+            where: reportWhere,
+            select: {
+                id: true,
+                eventId: true,
+                weightKg: true,
+                impactScore: true,
+                detectedWasteTypes: true,
+                createdAt: true,
+            },
+            orderBy: { createdAt: "asc" },
+        }),
+    ]);
+
+    const totalWasteKg = Number(
+        reports.reduce((sum, report) => sum + report.weightKg, 0).toFixed(2)
+    );
+    const totalImpactScore = Math.round(
+        reports.reduce(
+            (sum, report) => sum + (report.impactScore ?? report.weightKg * 10 + 50),
+            0
+        )
+    );
+
+    const categoryCounts: Record<CategoryName, number> = {
+        "Plastic Bottles": 0,
+        "Plastic Bags": 0,
+        "Food Wrappers": 0,
+        "Metal Cans": 0,
+        "Glass Bottles": 0,
+        Foam: 0,
+        Paper: 0,
+    };
+
+    for (const report of reports) {
+        const normalized = normalizeDetectedTypes(report.detectedWasteTypes);
+        for (const name of normalized) {
+            categoryCounts[name] += 1;
+        }
+    }
+
+    const totalItems = Object.values(categoryCounts).reduce((a, b) => a + b, 0);
+    const categoryBreakdown = CATEGORY_ORDER.map((name) => {
+        const count = categoryCounts[name];
+        return {
+            name,
+            count,
+            percentage: totalItems > 0 ? Number(((count / totalItems) * 100).toFixed(1)) : 0,
+        };
+    });
+
+    const wasteOverTimeMap = new Map<string, number>();
+    for (const report of reports) {
+        const key = report.createdAt.toISOString().slice(0, 10);
+        wasteOverTimeMap.set(key, (wasteOverTimeMap.get(key) ?? 0) + report.weightKg);
+    }
+
+    const wasteOverTime = Array.from(wasteOverTimeMap.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, wasteKg]) => ({ date, wasteKg: Number(wasteKg.toFixed(2)) }));
+
+    const impactGrowth = wasteOverTime.reduce<
+        { date: string; cumulativeImpactScore: number; dailyImpactScore: number }[]
+    >((acc, point) => {
+        const previous = acc.length > 0 ? acc[acc.length - 1].cumulativeImpactScore : 0;
+        const dailyImpactScore = Math.round(point.wasteKg * 10 + 50);
+        acc.push({
+            date: point.date,
+            dailyImpactScore,
+            cumulativeImpactScore: previous + dailyImpactScore,
+        });
+        return acc;
+    }, []);
+
+    const eventMap = new Map<
+        string,
+        {
+            eventId: string;
+            eventName: string;
+            date: string;
+            status: string;
+            totalWasteKg: number;
+            totalImpactScore: number;
+            reportCount: number;
+            categories: Record<string, number>;
+        }
+    >();
+
+    for (const event of events) {
+        eventMap.set(event.id, {
+            eventId: event.id,
+            eventName: event.title,
+            date: event.date.toISOString(),
+            status: event.status,
+            totalWasteKg: 0,
+            totalImpactScore: 0,
+            reportCount: 0,
+            categories: {
+                plastic: 0,
+                metal: 0,
+                glass: 0,
+                paper: 0,
+                food: 0,
+                foam: 0,
+                bags: 0,
+            },
+        });
+    }
+
+    for (const report of reports) {
+        const event = eventMap.get(report.eventId);
+        if (!event) continue;
+        event.totalWasteKg += report.weightKg;
+        event.totalImpactScore += report.impactScore ?? report.weightKg * 10 + 50;
+        event.reportCount += 1;
+        const normalized = normalizeDetectedTypes(report.detectedWasteTypes);
+        for (const item of normalized) {
+            const key = toCategoryKey(item);
+            event.categories[key] += 1;
+        }
+    }
+
+    const eventBreakdown = Array.from(eventMap.values()).map((event) => ({
+        ...event,
+        totalWasteKg: Number(event.totalWasteKg.toFixed(2)),
+        totalImpactScore: Math.round(event.totalImpactScore),
+    }));
+
+    return NextResponse.json({
+        totalWasteKg,
+        totalImpactScore,
+        totalEvents: events.length,
+        categoryBreakdown,
+        wasteOverTime,
+        impactGrowth,
+        eventBreakdown,
+    });
+}
+
 function normalizeWasteType(raw: string): string {
     const lower = raw.toLowerCase();
     if (lower.includes("plastic")) return "Plastic";
@@ -164,6 +353,32 @@ function normalizeWasteType(raw: string): string {
     if (lower.includes("e-waste") || lower.includes("electronic")) return "E-Waste";
     if (lower.includes("textile") || lower.includes("cloth")) return "Textile";
     return "Other";
+}
+
+function normalizeDetectedTypes(input: string[]): CategoryName[] {
+    const normalized: CategoryName[] = [];
+    for (const raw of input) {
+        const lower = raw.toLowerCase();
+        if (lower.includes("bag")) normalized.push("Plastic Bags");
+        else if (lower.includes("wrapper") || lower.includes("food"))
+            normalized.push("Food Wrappers");
+        else if (lower.includes("metal") || lower.includes("can")) normalized.push("Metal Cans");
+        else if (lower.includes("glass")) normalized.push("Glass Bottles");
+        else if (lower.includes("foam") || lower.includes("styro")) normalized.push("Foam");
+        else if (lower.includes("paper") || lower.includes("cardboard")) normalized.push("Paper");
+        else if (lower.includes("plastic")) normalized.push("Plastic Bottles");
+    }
+    return normalized;
+}
+
+function toCategoryKey(name: CategoryName) {
+    if (name === "Plastic Bottles") return "plastic";
+    if (name === "Plastic Bags") return "bags";
+    if (name === "Food Wrappers") return "food";
+    if (name === "Metal Cans") return "metal";
+    if (name === "Glass Bottles") return "glass";
+    if (name === "Foam") return "foam";
+    return "paper";
 }
 
 function formatMonth(ym: string): string {

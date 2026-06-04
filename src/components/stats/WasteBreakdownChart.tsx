@@ -9,16 +9,15 @@ import {
     Legend,
 } from "recharts";
 
-const COLORS = [
-    "#22c55e", // green
-    "#3b82f6", // blue
-    "#f59e0b", // amber
-    "#ef4444", // red
-    "#8b5cf6", // violet
-    "#06b6d4", // cyan
-    "#ec4899", // pink
-    "#64748b", // slate
-];
+const COLORS_BY_CATEGORY: Record<string, string> = {
+    "Plastic Bottles": "#ef4444",
+    "Plastic Bags": "#3b82f6",
+    "Food Wrappers": "#eab308",
+    "Metal Cans": "#8b5cf6",
+    "Glass Bottles": "#22c55e",
+    Foam: "#f97316",
+    Paper: "#ec4899",
+};
 
 interface WasteBreakdownChartProps {
     data: { name: string; value: number }[];
@@ -48,8 +47,11 @@ export default function WasteBreakdownChart({ data }: WasteBreakdownChartProps) 
                     strokeWidth={2}
                     stroke="#fff"
                 >
-                    {data.map((_, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                    {data.map((entry, index) => (
+                        <Cell
+                            key={`cell-${index}`}
+                            fill={COLORS_BY_CATEGORY[entry.name] || "#64748b"}
+                        />
                     ))}
                 </Pie>
                 <Tooltip

@@ -16,6 +16,7 @@ export async function POST(request: Request) {
     }
 
     try {
+        const startedAt = Date.now();
         const body = await request.json();
         const { image } = body; // base64 encoded image
 
@@ -72,12 +73,15 @@ export async function POST(request: Request) {
                     const jsonMatch = text.match(/\{[\s\S]*\}/);
                     if (jsonMatch) {
                         const parsed = JSON.parse(jsonMatch[0]);
-                        return NextResponse.json({
-                            types: parsed.types || ["other"],
-                            confidence: parsed.confidence || { other: 0.5 },
-                            estimatedWeightKg: parsed.estimatedWeightKg || null,
-                            source: "gemini",
-                        });
+                        return NextResponse.json(
+                            shapeDetectionResponse(
+                                parsed.types || ["other"],
+                                parsed.confidence || { other: 0.5 },
+                                parsed.estimatedWeightKg || null,
+                                "gemini",
+                                Date.now() - startedAt
+                            )
+                        );
                     }
                 } else {
                     console.warn("Gemini REST API error:", await geminiResponse.text());
@@ -122,14 +126,17 @@ export async function POST(request: Request) {
                         );
                     }
 
-                    return NextResponse.json({
-                        types: types.length > 0 ? types : ["other"],
-                        confidence:
+                    return NextResponse.json(
+                        shapeDetectionResponse(
+                            types.length > 0 ? types : ["other"],
                             Object.keys(confidence).length > 0
                                 ? confidence
                                 : { other: 0.5 },
-                        source: "roboflow",
-                    });
+                            null,
+                            "roboflow",
+                            Date.now() - startedAt
+                        )
+                    );
                 }
             } catch (err) {
                 console.warn(
@@ -144,7 +151,16 @@ export async function POST(request: Request) {
 
         if (!openaiKey) {
             // ── Strategy 4: Simulated detection (no API keys available) ──
-            return NextResponse.json(simulateDetection());
+            const simulated = simulateDetection();
+            return NextResponse.json(
+                shapeDetectionResponse(
+                    simulated.types,
+                    simulated.confidence,
+                    simulated.estimatedWeightKg,
+                    simulated.source,
+                    Date.now() - startedAt
+                )
+            );
         }
 
         const openaiResponse = await fetch(
@@ -185,7 +201,16 @@ export async function POST(request: Request) {
 
         if (!openaiResponse.ok) {
             console.error("OpenAI API error:", await openaiResponse.text());
-            return NextResponse.json(simulateDetection());
+            const simulated = simulateDetection();
+            return NextResponse.json(
+                shapeDetectionResponse(
+                    simulated.types,
+                    simulated.confidence,
+                    simulated.estimatedWeightKg,
+                    simulated.source,
+                    Date.now() - startedAt
+                )
+            );
         }
 
         const openaiData = await openaiResponse.json();
@@ -195,19 +220,31 @@ export async function POST(request: Request) {
             const jsonMatch = content.match(/\{[\s\S]*\}/);
             if (jsonMatch) {
                 const parsed = JSON.parse(jsonMatch[0]);
-                return NextResponse.json({
-                    types: parsed.types || ["other"],
-                    confidence: parsed.confidence || { other: 0.5 },
-                    estimatedWeightKg: parsed.estimatedWeightKg || null,
-                    source: "openai",
-                });
+                return NextResponse.json(
+                    shapeDetectionResponse(
+                        parsed.types || ["other"],
+                        parsed.confidence || { other: 0.5 },
+                        parsed.estimatedWeightKg || null,
+                        "openai",
+                        Date.now() - startedAt
+                    )
+                );
             }
         } catch (parseErr) {
             console.warn("Failed to parse OpenAI response:", content);
         }
 
         // Fallback to simulated if parsing failed
-        return NextResponse.json(simulateDetection());
+        const simulated = simulateDetection();
+        return NextResponse.json(
+            shapeDetectionResponse(
+                simulated.types,
+                simulated.confidence,
+                simulated.estimatedWeightKg,
+                simulated.source,
+                Date.now() - startedAt
+            )
+        );
     } catch (error) {
         console.error("Waste detection error:", error);
         return NextResponse.json(
@@ -239,4 +276,30 @@ function simulateDetection() {
     const estimatedWeightKg = Math.round((0.5 + Math.random() * 4.5) * 10) / 10;
 
     return { types, confidence, estimatedWeightKg, source: "simulated" };
+}
+
+function shapeDetectionResponse(
+    types: string[],
+    confidence: Record<string, number>,
+    estimatedWeightKg: number | null,
+    source: string,
+    processingTimeMs: number
+) {
+    const normalizedTypes = types.length > 0 ? types : ["other"];
+    const categories = normalizedTypes.map((name) => ({
+        name,
+        count: 1,
+        percentage: Number((100 / normalizedTypes.length).toFixed(1)),
+        confidence: confidence[name] ?? 0.5,
+    }));
+
+    return {
+        types: normalizedTypes,
+        confidence,
+        estimatedWeightKg,
+        source,
+        totalObjects: normalizedTypes.length,
+        processingTimeMs,
+        categories,
+    };
 }
